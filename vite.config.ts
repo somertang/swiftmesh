@@ -80,10 +80,29 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    chunkSizeWarningLimit: 750,
     rollupOptions: {
       input: {
         index: path.resolve(__dirname, 'index.html'),
         parser: path.resolve(__dirname, 'parser.html'),
+      },
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('/three/examples/')) return 'vendor-three-extras'
+          if (id.includes('/three/') || id.includes('/three-mesh-bvh/')) return 'vendor-three'
+          if (id.includes('/@react-three/')) return 'vendor-r3f'
+          if (id.includes('/@mui/x-date-pickers/') || id.includes('/dayjs/')) {
+            return 'vendor-date-pickers'
+          }
+          if (id.includes('/@mui/') || id.includes('/@emotion/')) return 'vendor-mui'
+          if (id.includes('/marked/') || id.includes('/dompurify/')) return 'vendor-markdown'
+          if (id.includes('/meshoptimizer/')) return 'vendor-meshopt'
+          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
+            return 'vendor-react'
+          }
+          return undefined
+        },
       },
     },
   },

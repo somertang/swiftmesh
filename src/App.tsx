@@ -2,6 +2,8 @@ import Chip from '@mui/material/Chip'
 import IconButton from '@mui/material/IconButton'
 import Alert from '@mui/material/Alert'
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -15,15 +17,28 @@ import { BlockGridLoader } from './components/BlockGridLoader'
 import { ExportProgressModal } from './components/ExportProgressModal'
 import { ModelTabBar } from './components/ModelTabBar'
 import { AppTitleBar } from './components/AppTitleBar'
-import { PreferencesModal } from './components/PreferencesModal'
-import { UnlockModelDialog } from './components/UnlockModelDialog'
-import { EncryptModelDialog } from './components/EncryptModelDialog'
-import { ConvertFormatDialog } from './components/ConvertFormatDialog'
-import { WatermarkToolDialog } from './components/WatermarkToolDialog'
 import { AppToastStack } from './components/AppToastStack'
 import { LoadingButton } from './components/LoadingButton'
-import { UpdateAvailableDialog } from './components/UpdateAvailableDialog'
 import { SceneSettingsPanels, type ScenePanelId } from './components/SceneSettingsPanels'
+
+const PreferencesModal = lazy(() =>
+  import('./components/PreferencesModal').then(m => ({ default: m.PreferencesModal }))
+)
+const UnlockModelDialog = lazy(() =>
+  import('./components/UnlockModelDialog').then(m => ({ default: m.UnlockModelDialog }))
+)
+const EncryptModelDialog = lazy(() =>
+  import('./components/EncryptModelDialog').then(m => ({ default: m.EncryptModelDialog }))
+)
+const ConvertFormatDialog = lazy(() =>
+  import('./components/ConvertFormatDialog').then(m => ({ default: m.ConvertFormatDialog }))
+)
+const WatermarkToolDialog = lazy(() =>
+  import('./components/WatermarkToolDialog').then(m => ({ default: m.WatermarkToolDialog }))
+)
+const UpdateAvailableDialog = lazy(() =>
+  import('./components/UpdateAvailableDialog').then(m => ({ default: m.UpdateAvailableDialog }))
+)
 import { DEFAULT_CAMERA, type CameraProjection } from './config/cameraDefaults'
 import { useAppToasts } from './hooks/useAppToasts'
 import { useAppUpdater } from './hooks/useAppUpdater'
@@ -78,7 +93,7 @@ import {
 } from './lib/modelTab'
 import { withCameraProjection } from './lib/cameraFocus'
 import type { WatermarkConfig } from './lib/watermark'
-import logoUrl from './assets/logo.png'
+const logoUrl = `${import.meta.env.BASE_URL}logo-192.png`
 import { Icon } from './icons'
 import { useT } from './i18n'
 import './styles.css'
@@ -1163,23 +1178,25 @@ export default function App() {
                     </div>
                   )}
                   {watermarkOpen && group.id === tabState.focusedGroupId ? (
-                    <WatermarkToolDialog
-                      open={watermarkOpen}
-                      onClose={closeWatermark}
-                      currentModel={groupTab.model}
-                      allowExport={groupTab.permissions?.allowExport !== false}
-                      onPreviewConfigChange={setWatermarkPreview}
-                      onFileSavedToast={(path, skippedTextures) =>
-                        pushFileSavedToast(
-                          path,
-                          'watermark.savedTitle',
-                          8000,
-                          skippedTextures && skippedTextures > 0
-                            ? t('export.texturesSkipped', { count: skippedTextures })
-                            : undefined
-                        )
-                      }
-                    />
+                    <Suspense fallback={null}>
+                      <WatermarkToolDialog
+                        open={watermarkOpen}
+                        onClose={closeWatermark}
+                        currentModel={groupTab.model}
+                        allowExport={groupTab.permissions?.allowExport !== false}
+                        onPreviewConfigChange={setWatermarkPreview}
+                        onFileSavedToast={(path, skippedTextures) =>
+                          pushFileSavedToast(
+                            path,
+                            'watermark.savedTitle',
+                            8000,
+                            skippedTextures && skippedTextures > 0
+                              ? t('export.texturesSkipped', { count: skippedTextures })
+                              : undefined
+                          )
+                        }
+                      />
+                    </Suspense>
                   ) : null}
                 </div>
                 {index === 0 && tabState.groups.length === 2 ? (
@@ -1256,76 +1273,96 @@ export default function App() {
             })
           }
         />
-        <UpdateAvailableDialog
-          open={updater.updatePromptOpen}
-          prompt={updater.updatePrompt}
-          phase={updater.updateDialogPhase}
-          progressPercent={updater.updateProgressPercent}
-          errorMessage={updater.updateErrorMessage}
-          busy={updater.updatePromptBusy}
-          onLater={updater.onLater}
-          onUpdateNow={updater.onUpdateNow}
-          onRestart={updater.onRestart}
-        />
+        {updater.updatePromptOpen ? (
+          <Suspense fallback={null}>
+            <UpdateAvailableDialog
+              open={updater.updatePromptOpen}
+              prompt={updater.updatePrompt}
+              phase={updater.updateDialogPhase}
+              progressPercent={updater.updateProgressPercent}
+              errorMessage={updater.updateErrorMessage}
+              busy={updater.updatePromptBusy}
+              onLater={updater.onLater}
+              onUpdateNow={updater.onUpdateNow}
+              onRestart={updater.onRestart}
+            />
+          </Suspense>
+        ) : null}
       </main>
 
-      <PreferencesModal
-        open={preferencesOpen}
-        onClose={() => setPreferencesOpen(false)}
-        onPreferencesChange={prefs => {
-          setRecordingEnabled(prefs.recording.enabled)
-          setRecordingPrefs(cloneRecordingPreferences(prefs.recording))
-          setStatusBarVisible(prefs.general.statusBarVisible)
-          confirmCloseTabsRef.current = prefs.general.confirmCloseTabs
-          setPerformancePrefs(prefs.performance)
-        }}
-      />
+      {preferencesOpen ? (
+        <Suspense fallback={null}>
+          <PreferencesModal
+            open={preferencesOpen}
+            onClose={() => setPreferencesOpen(false)}
+            onPreferencesChange={prefs => {
+              setRecordingEnabled(prefs.recording.enabled)
+              setRecordingPrefs(cloneRecordingPreferences(prefs.recording))
+              setStatusBarVisible(prefs.general.statusBarVisible)
+              confirmCloseTabsRef.current = prefs.general.confirmCloseTabs
+              setPerformancePrefs(prefs.performance)
+            }}
+          />
+        </Suspense>
+      ) : null}
 
-      <UnlockModelDialog
-        open={lockedPending != null}
-        fileName={lockedPending?.name ?? ''}
-        busy={unlockBusy}
-        error={unlockError}
-        password={unlockPassword}
-        onPasswordChange={setUnlockPassword}
-        onSubmit={password => void handleUnlockSubmit(password)}
-        onCancel={() => {
-          if (unlockBusy) return
-          setLockedPending(null)
-          setUnlockPassword('')
-          setUnlockError(null)
-        }}
-      />
+      {lockedPending != null ? (
+        <Suspense fallback={null}>
+          <UnlockModelDialog
+            open={lockedPending != null}
+            fileName={lockedPending?.name ?? ''}
+            busy={unlockBusy}
+            error={unlockError}
+            password={unlockPassword}
+            onPasswordChange={setUnlockPassword}
+            onSubmit={password => void handleUnlockSubmit(password)}
+            onCancel={() => {
+              if (unlockBusy) return
+              setLockedPending(null)
+              setUnlockPassword('')
+              setUnlockError(null)
+            }}
+          />
+        </Suspense>
+      ) : null}
 
-      <EncryptModelDialog
-        open={encryptOpen}
-        modelLabel={model?.label ?? t('app.tab.new')}
-        busy={encryptBusy}
-        error={encryptError}
-        onSubmit={payload => void handleEncryptSubmit(payload)}
-        onCancel={() => {
-          if (encryptBusy) return
-          setEncryptOpen(false)
-          setEncryptError(null)
-          setEncryptBusy(false)
-        }}
-      />
+      {encryptOpen ? (
+        <Suspense fallback={null}>
+          <EncryptModelDialog
+            open={encryptOpen}
+            modelLabel={model?.label ?? t('app.tab.new')}
+            busy={encryptBusy}
+            error={encryptError}
+            onSubmit={payload => void handleEncryptSubmit(payload)}
+            onCancel={() => {
+              if (encryptBusy) return
+              setEncryptOpen(false)
+              setEncryptError(null)
+              setEncryptBusy(false)
+            }}
+          />
+        </Suspense>
+      ) : null}
 
-      <ConvertFormatDialog
-        open={convertOpen}
-        onClose={() => setConvertOpen(false)}
-        onOpenResultPath={filePath => void handleOpenRecentPath(filePath)}
-        onFileSavedToast={(path, skippedTextures) =>
-          pushFileSavedToast(
-            path,
-            'convert.savedTitle',
-            8000,
-            skippedTextures && skippedTextures > 0
-              ? t('export.texturesSkipped', { count: skippedTextures })
-              : undefined
-          )
-        }
-      />
+      {convertOpen ? (
+        <Suspense fallback={null}>
+          <ConvertFormatDialog
+            open={convertOpen}
+            onClose={() => setConvertOpen(false)}
+            onOpenResultPath={filePath => void handleOpenRecentPath(filePath)}
+            onFileSavedToast={(path, skippedTextures) =>
+              pushFileSavedToast(
+                path,
+                'convert.savedTitle',
+                8000,
+                skippedTextures && skippedTextures > 0
+                  ? t('export.texturesSkipped', { count: skippedTextures })
+                  : undefined
+              )
+            }
+          />
+        </Suspense>
+      ) : null}
     </div>
   )
 }
