@@ -20,20 +20,13 @@ import { UnlockModelDialog } from './components/UnlockModelDialog'
 import { EncryptModelDialog } from './components/EncryptModelDialog'
 import { ConvertFormatDialog } from './components/ConvertFormatDialog'
 import { WatermarkToolDialog } from './components/WatermarkToolDialog'
-import {
-  AppToastStack,
-  createToastId,
-  pushAppToast,
-  type AppToastItem,
-  type FileSavedTitleKey,
-} from './components/AppToastStack'
+import { AppToastStack } from './components/AppToastStack'
 import { LoadingButton } from './components/LoadingButton'
-import {
-  UpdateAvailableDialog,
-  type UpdateDialogPhase,
-} from './components/UpdateAvailableDialog'
+import { UpdateAvailableDialog } from './components/UpdateAvailableDialog'
 import { SceneSettingsPanels, type ScenePanelId } from './components/SceneSettingsPanels'
 import { DEFAULT_CAMERA, type CameraProjection } from './config/cameraDefaults'
+import { useAppToasts } from './hooks/useAppToasts'
+import { useAppUpdater } from './hooks/useAppUpdater'
 import { useRecordingWorkflow } from './hooks/useRecordingWorkflow'
 import { needsExportMask } from './lib/recordingPresets'
 import {
@@ -51,7 +44,6 @@ import type {
   OpenedModel,
   OpenModelResult,
   ModelPermissions,
-  UpdatePromptEvent,
 } from './desktopTypes'
 import { isEncryptedModelFileName, MODEL_FILE_ACCEPT } from './lib/modelSource'
 import { ModelResolveError, modelSourceFromFiles, modelSourceFromOpened } from './lib/resolveModelSource'
@@ -99,14 +91,8 @@ export default function App() {
     () => readPreferences().general.statusBarVisible
   )
   const [preferencesOpen, setPreferencesOpen] = useState(false)
-  const [updatePrompt, setUpdatePrompt] = useState<UpdatePromptEvent | null>(null)
-  const [updatePromptOpen, setUpdatePromptOpen] = useState(false)
-  const [updatePromptBusy, setUpdatePromptBusy] = useState(false)
-  const [updateDialogPhase, setUpdateDialogPhase] = useState<UpdateDialogPhase>('available')
-  const [updateProgressPercent, setUpdateProgressPercent] = useState(0)
-  const [updateErrorMessage, setUpdateErrorMessage] = useState('')
-  const updateDialogPhaseRef = useRef<UpdateDialogPhase>('available')
-  updateDialogPhaseRef.current = updateDialogPhase
+  const { appToasts, dismissAppToast, pushTextToast, pushFileSavedToast } = useAppToasts()
+  const updater = useAppUpdater(pushTextToast, t)
   const [recordingEnabled, setRecordingEnabled] = useState(
     () => readPreferences().recording.enabled
   )
@@ -118,7 +104,6 @@ export default function App() {
   const [performancePrefs, setPerformancePrefs] = useState(
     () => readPreferences().performance
   )
-  const [appToasts, setAppToasts] = useState<AppToastItem[]>([])
   const [openingModel, setOpeningModel] = useState(false)
   const [lockedPending, setLockedPending] = useState<{ name: string; path: string } | null>(null)
   const [unlockPassword, setUnlockPassword] = useState('')
@@ -167,41 +152,6 @@ export default function App() {
         onComplete: () => {},
       },
     })
-
-  const dismissAppToast = useCallback((id: string) => {
-    setAppToasts(prev => prev.filter(toast => toast.id !== id))
-  }, [])
-
-  const pushTextToast = useCallback(
-    (tip: { severity: 'info' | 'error' | 'success'; message: string; durationMs?: number }) => {
-      setAppToasts(prev =>
-        pushAppToast(prev, {
-          id: createToastId(),
-          kind: 'text',
-          severity: tip.severity,
-          message: tip.message,
-          durationMs: tip.durationMs ?? 4000,
-        })
-      )
-    },
-    []
-  )
-
-  const pushFileSavedToast = useCallback(
-    (path: string, titleKey: FileSavedTitleKey, durationMs = 4000, detail?: string) => {
-      setAppToasts(prev =>
-        pushAppToast(prev, {
-          id: createToastId(),
-          kind: 'fileSaved',
-          path,
-          titleKey,
-          durationMs,
-          detail,
-        })
-      )
-    },
-    []
-  )
 
   useEffect(() => {
     const activeGroupIds = new Set(tabState.groups.map(group => group.id))
@@ -634,97 +584,6 @@ export default function App() {
     if (!window.desktop?.onToggleStatusBar) return
     return window.desktop.onToggleStatusBar(toggleStatusBar)
   }, [toggleStatusBar])
-
-  useEffect(() => {
-    if (!window.desktop?.setAutoUpdateEnabled) return
-    void (async () => {
-      const chrome = await window.desktop?.getWindowChrome?.()
-      if (chrome?.platform === 'darwin') return
-      void window.desktop!.setAutoUpdateEnabled!(readPreferences().general.autoUpdate)
-    })()
-  }, [])
-
-  useEffect(() => {
-    if (!window.desktop?.onUpdatePrompt) return
-    return window.desktop.onUpdatePrompt(prompt => {
-      void (async () => {
-        let phase: UpdateDialogPhase = 'available'
-        let percent = 0
-        let errorMessage = ''
-        try {
-          const status = await window.desktop?.getUpdateStatus?.()
-          if (status?.phase === 'downloading') {
-            phase = 'downloading'
-            percent = status.percent
-          } else if (status?.phase === 'ready') {
-            phase = 'ready'
-          } else if (status?.phase === 'error') {
-            phase = 'error'
-            errorMessage = status.message
-          }
-        } catch {
-          /* keep available */
-        }
-        setUpdatePrompt(prompt)
-        setUpdateDialogPhase(phase)
-        setUpdateProgressPercent(percent)
-        setUpdateErrorMessage(errorMessage)
-        setUpdatePromptBusy(false)
-        setUpdatePromptOpen(true)
-      })()
-    })
-  }, [])
-
-  useEffect(() => {
-    if (!window.desktop?.onUpdateStatus) return
-    return window.desktop.onUpdateStatus(status => {
-      if (
-        (status.phase === 'upToDate' || status.phase === 'dev' || status.phase === 'error') &&
-        status.userInitiated
-      ) {
-        if (status.phase === 'upToDate') {
-          pushTextToast({
-            severity: 'info',
-            message: t('update.upToDateMessage', { version: status.version }),
-            durationMs: 4000,
-          })
-        } else if (status.phase === 'dev') {
-          pushTextToast({
-            severity: 'info',
-            message: t('update.devMessage'),
-            durationMs: 4000,
-          })
-        } else {
-          pushTextToast({
-            severity: 'error',
-            message: status.message || t('update.errorMessage'),
-            durationMs: 4000,
-          })
-        }
-      }
-      if (!updatePromptOpen) return
-      if (status.phase === 'downloading') {
-        setUpdateDialogPhase('downloading')
-        setUpdateProgressPercent(status.percent)
-      } else if (status.phase === 'ready') {
-        setUpdateDialogPhase('ready')
-        setUpdatePromptBusy(false)
-      } else if (status.phase === 'error') {
-        setUpdateDialogPhase('error')
-        setUpdateErrorMessage(status.message)
-        setUpdatePromptBusy(false)
-      }
-    })
-  }, [updatePromptOpen, pushTextToast, t])
-
-  useEffect(() => {
-    if (!window.desktop?.onUpdateProgress) return
-    return window.desktop.onUpdateProgress(progress => {
-      if (!updatePromptOpen) return
-      setUpdateProgressPercent(progress.percent)
-      setUpdateDialogPhase(prev => (prev === 'available' ? 'downloading' : prev))
-    })
-  }, [updatePromptOpen])
 
   useEffect(() => {
     if (!window.desktop?.onOpenPreferences) return
@@ -1398,42 +1257,15 @@ export default function App() {
           }
         />
         <UpdateAvailableDialog
-          open={updatePromptOpen}
-          prompt={updatePrompt}
-          phase={updateDialogPhase}
-          progressPercent={updateProgressPercent}
-          errorMessage={updateErrorMessage}
-          busy={updatePromptBusy}
-          onLater={() => {
-            const phase = updateDialogPhaseRef.current
-            setUpdatePromptOpen(false)
-            setUpdatePromptBusy(false)
-            if (phase === 'available') {
-              void window.desktop?.dismissUpdate?.()
-            }
-          }}
-          onUpdateNow={() => {
-            if (updatePrompt?.releaseUrl) {
-              void window.desktop?.openExternalUrl?.(updatePrompt.releaseUrl)
-              return
-            }
-            setUpdatePromptBusy(true)
-            setUpdateDialogPhase('downloading')
-            setUpdateProgressPercent(0)
-            setUpdateErrorMessage('')
-            void (async () => {
-              const ok = await window.desktop?.downloadUpdate?.()
-              setUpdatePromptBusy(false)
-              if (ok === false) {
-                setUpdateDialogPhase('error')
-                setUpdateErrorMessage('')
-              }
-            })()
-          }}
-          onRestart={() => {
-            setUpdatePromptBusy(true)
-            void window.desktop?.installUpdate?.()
-          }}
+          open={updater.updatePromptOpen}
+          prompt={updater.updatePrompt}
+          phase={updater.updateDialogPhase}
+          progressPercent={updater.updateProgressPercent}
+          errorMessage={updater.updateErrorMessage}
+          busy={updater.updatePromptBusy}
+          onLater={updater.onLater}
+          onUpdateNow={updater.onUpdateNow}
+          onRestart={updater.onRestart}
         />
       </main>
 
