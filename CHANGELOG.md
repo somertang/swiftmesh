@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-10
+
+### Changed
+
+- **Viewport & panel layout coordination:** Surface tools (`Annotate` / `Measure`) and left inspect/watermark panels now auto-collapse mutually to prevent header overlap; below `960px` pane width, left and right floating panels auto-collapse each other; wrapped surface tool options and `ViewportInfoHud` share a top-left flex stack; `AnimationPlaybackBar` adapts more compactly in split views.
+- **Empty state & HUD presentation:** Wrapped the welcome empty state in a theme-aware floating card mentioning `.smsh` support, and restyled `ViewportInfoHud` as a clean floating pill matching the viewport toolbars.
+
+### Fixed
+
+- **Light-mode contrast & theme tokens:** Replaced hardcoded light text/border hex values across Hierarchy, Info, Geometries, Decimate, and Preferences descriptions with semantic CSS variables so the `business` light theme renders with high contrast, and brightened `dark` theme `textMuted` to `#8993a5`.
+- **Keyboard accessibility & controls:** Restored `:focus-visible` outlines globally and inside Preferences; fixed nested interactive `role="tab"` elements, enlarged tab close targets (`24×24px`), and added arrow-key tab switching; removed unlabeled Hierarchy leaf buttons; forwarded `aria-label` onto real search/frame-count `<input>` elements; added keyboard resizing for splitters and panel handles; expanded `Annotate` swatch targets to `24×24px`; and marked non-error toast alerts with `role="status"` / `aria-live="polite"`.
+- **Scene controls, dialogs & titlebar:** Rounded non-editing `Camera` floats, allowed `0` numeric values in `LightingSection`, kept `NavGizmo` orbit dragging active outside card bounds, added top-right close buttons to desktop modal headers, and added titlebar keyboard navigation plus full-path tooltips on recent files.
+
+### Unchanged
+
+- **CI releases:** GitHub Actions still builds Windows and macOS on version tags; after the `verify` job and both platform builds finish, release notes are synced from CHANGELOG onto the GitHub Release.
+
 ## [0.5.0] - 2026-12-10
 
 ### Added
