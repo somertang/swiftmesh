@@ -16,6 +16,14 @@ export const DEFAULT_SCRYPT = {
   maxmem: 256 * 1024 * 1024,
 } as const
 
+export const SMSH_MIN_SCRYPT_N = 1 << 10
+export const SMSH_MAX_SCRYPT_N = 1 << 20
+export const SMSH_MAX_SCRYPT_R = 64
+export const SMSH_MAX_SCRYPT_P = 16
+export const SMSH_MAX_PERMISSIONS_BYTES = 64 * 1024
+export const SMSH_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+const VALID_MODEL_FORMATS = new Set<ModelFormat>(['glb', 'gltf', 'obj', 'fbx'])
+
 export type SmshHeader = {
   formatVersion: number
   mode: number
@@ -114,9 +122,22 @@ export function decodeHeader(bytes: Uint8Array): { header: SmshHeader; headerByt
   const scryptN = readU32LE(view, 10)
   const scryptR = readU16LE(view, 14)
   const scryptP = readU16LE(view, 16)
+  const isPow2 = scryptN >= SMSH_MIN_SCRYPT_N && (scryptN & (scryptN - 1)) === 0
+  if (!isPow2 || scryptN > SMSH_MAX_SCRYPT_N) {
+    throw new SmshFormatError(`Unsupported .smsh scrypt N parameter (${scryptN})`)
+  }
+  if (scryptR < 1 || scryptR > SMSH_MAX_SCRYPT_R) {
+    throw new SmshFormatError(`Unsupported .smsh scrypt r parameter (${scryptR})`)
+  }
+  if (scryptP < 1 || scryptP > SMSH_MAX_SCRYPT_P) {
+    throw new SmshFormatError(`Unsupported .smsh scrypt p parameter (${scryptP})`)
+  }
   const salt = bytes.subarray(18, 34)
   const nonce = bytes.subarray(34, 46)
   const permissionsLen = readU32LE(view, 46)
+  if (permissionsLen > SMSH_MAX_PERMISSIONS_BYTES) {
+    throw new SmshFormatError('Oversized .smsh permissions block')
+  }
   if (bytes.byteLength < SMSH_HEADER_FIXED_SIZE + permissionsLen) {
     throw new SmshFormatError('Truncated .smsh permissions block')
   }
@@ -171,6 +192,14 @@ export function packBundle(bundle: PackedBundle): Uint8Array {
   return out
 }
 
+function isSafeBundlePath(entryPath: string): boolean {
+  if (!entryPath || entryPath.length > 1024) return false
+  if (entryPath.includes('\0') || entryPath.includes('\\')) return false
+  if (entryPath.startsWith('/') || /^[A-Za-z]:/.test(entryPath)) return false
+  const parts = entryPath.split('/')
+  return parts.every(part => part.length > 0 && part !== '.' && part !== '..')
+}
+
 export function unpackBundle(bytes: Uint8Array): PackedBundle {
   if (bytes.byteLength < 4) {
     throw new SmshFormatError('Truncated bundle')
@@ -180,23 +209,42 @@ export function unpackBundle(bytes: Uint8Array): PackedBundle {
   let offset = 0
   const manifestLen = readU32LE(view, offset)
   offset += 4
-  if (offset + manifestLen > bytes.byteLength) {
-    throw new SmshFormatError('Truncated bundle manifest')
+  if (manifestLen > SMSH_MAX_MANIFEST_BYTES || offset + manifestLen > bytes.byteLength) {
+    throw new SmshFormatError('Truncated or oversized bundle manifest')
   }
-  let manifest: BundleManifest
+  let rawManifest: unknown
   try {
-    manifest = JSON.parse(decoder.decode(bytes.subarray(offset, offset + manifestLen))) as BundleManifest
+    rawManifest = JSON.parse(decoder.decode(bytes.subarray(offset, offset + manifestLen)))
   } catch {
     throw new SmshFormatError('Invalid bundle manifest JSON')
   }
+  if (!rawManifest || typeof rawManifest !== 'object' || Array.isArray(rawManifest)) {
+    throw new SmshFormatError('Invalid bundle manifest object')
+  }
+  const manifest = rawManifest as BundleManifest
+  if (
+    typeof manifest.mainPath !== 'string' ||
+    !isSafeBundlePath(manifest.mainPath) ||
+    typeof manifest.format !== 'string' ||
+    !VALID_MODEL_FORMATS.has(manifest.format)
+  ) {
+    throw new SmshFormatError('Bundle manifest has invalid mainPath or format')
+  }
   offset += manifestLen
   const entries: BundleEntry[] = []
+  const seenPaths = new Set<string>()
   while (offset < bytes.byteLength) {
     if (offset + 4 > bytes.byteLength) throw new SmshFormatError('Truncated bundle entry path length')
     const pathLen = readU32LE(view, offset)
     offset += 4
-    if (offset + pathLen > bytes.byteLength) throw new SmshFormatError('Truncated bundle entry path')
-    const path = decoder.decode(bytes.subarray(offset, offset + pathLen))
+    if (pathLen > 4096 || offset + pathLen > bytes.byteLength) {
+      throw new SmshFormatError('Truncated bundle entry path')
+    }
+    const entryPath = decoder.decode(bytes.subarray(offset, offset + pathLen))
+    if (!isSafeBundlePath(entryPath) || seenPaths.has(entryPath)) {
+      throw new SmshFormatError(`Invalid or duplicate bundle entry path: ${entryPath}`)
+    }
+    seenPaths.add(entryPath)
     offset += pathLen
     if (offset + 4 > bytes.byteLength) throw new SmshFormatError('Truncated bundle entry data length')
     const dataLen = readU32LE(view, offset)
@@ -204,10 +252,22 @@ export function unpackBundle(bytes: Uint8Array): PackedBundle {
     if (offset + dataLen > bytes.byteLength) throw new SmshFormatError('Truncated bundle entry data')
     const data = new Uint8Array(bytes.subarray(offset, offset + dataLen))
     offset += dataLen
-    entries.push({ path, data })
+    entries.push({ path: entryPath, data })
   }
-  if (!manifest.mainPath || !manifest.format) {
-    throw new SmshFormatError('Bundle manifest missing mainPath or format')
+  if (!seenPaths.has(manifest.mainPath)) {
+    throw new SmshFormatError('Bundle missing main entry')
+  }
+  if (Array.isArray(manifest.entries)) {
+    if (manifest.entries.length !== entries.length) {
+      throw new SmshFormatError('Bundle manifest entry count mismatch')
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const declared = manifest.entries[i]
+      const actual = entries[i]!
+      if (!declared || declared.path !== actual.path || declared.byteLength !== actual.data.byteLength) {
+        throw new SmshFormatError('Bundle manifest entry metadata mismatch')
+      }
+    }
   }
   return { manifest, entries }
 }

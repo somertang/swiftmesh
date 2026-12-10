@@ -3,35 +3,9 @@ import {
   type Object3D,
   type Texture,
 } from 'three'
+import { TEXTURE_KEYS } from '../textureSlots'
 
-/** Material slots GLTFExporter may try to encode as images. */
-export const TEXTURE_KEYS = [
-  'map',
-  'lightMap',
-  'aoMap',
-  'emissiveMap',
-  'bumpMap',
-  'normalMap',
-  'displacementMap',
-  'roughnessMap',
-  'metalnessMap',
-  'alphaMap',
-  'envMap',
-  'specularMap',
-  'specularIntensityMap',
-  'specularColorMap',
-  'clearcoatMap',
-  'clearcoatNormalMap',
-  'clearcoatRoughnessMap',
-  'sheenColorMap',
-  'sheenRoughnessMap',
-  'transmissionMap',
-  'thicknessMap',
-  'iridescenceMap',
-  'iridescenceThicknessMap',
-  'anisotropyMap',
-  'gradientMap',
-] as const
+export { TEXTURE_KEYS }
 
 export function textureImage(texture: Texture): unknown {
   if (texture.image != null) return texture.image
@@ -135,6 +109,10 @@ function waitForTextureReady(texture: Texture, timeoutMs: number): Promise<'read
 
   if (typeof HTMLImageElement !== 'undefined' && image instanceof HTMLImageElement) {
     return waitForHtmlImage(image, timeoutMs)
+  }
+
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    return Promise.resolve('timeout')
   }
 
   // Still null / unknown — poll until image appears (TextureLoader async assign).

@@ -23,8 +23,10 @@ export function useDecimateSession(root: Object3D | null, active: boolean) {
     setStats(prev => ({ ...prev, phase: 'applying', error: null }))
     try {
       const next = await session.apply(ratioRef.current, lockBorderRef.current)
+      if (!next || sessionRef.current !== session) return
       setStats(next)
     } catch (error) {
+      if (sessionRef.current !== session) return
       setStats(prev => ({
         ...prev,
         phase: 'error',
@@ -43,6 +45,13 @@ export function useDecimateSession(root: Object3D | null, active: boolean) {
     },
     [applyNow]
   )
+
+  useEffect(() => {
+    ratioRef.current = 1
+    lockBorderRef.current = true
+    setPercentState(100)
+    setLockBorderState(true)
+  }, [root])
 
   useEffect(() => {
     if (!active || !root) {

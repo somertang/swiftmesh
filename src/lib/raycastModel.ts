@@ -1,13 +1,5 @@
 import { Plane, Raycaster, Vector2, Vector3, type Camera, type Object3D } from 'three'
-
-function isWorldVisible(object: Object3D) {
-  let current: Object3D | null = object
-  while (current) {
-    if (!current.visible) return false
-    current = current.parent
-  }
-  return true
-}
+import { isWorldVisible } from './isMeshObject'
 
 export type ViewportHitSource = 'model' | 'ground' | 'view'
 

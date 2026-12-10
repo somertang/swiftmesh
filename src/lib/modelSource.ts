@@ -150,9 +150,25 @@ export function resolveResourceUrl(
   if (resourceUrls[normalized]) return resourceUrls[normalized]
   const base = basenameOf(normalized)
   if (resourceUrls[base]) return resourceUrls[base]
-  // Also try matching by basename of stored keys
+  // Try matching by basename of stored keys
   for (const [key, url] of Object.entries(resourceUrls)) {
     if (basenameOf(key) === base) return url
+  }
+  // Fallback to case-insensitive path and basename matching for mixed-case exports
+  const normalizedLower = normalized.toLowerCase()
+  const baseLower = base.toLowerCase()
+  for (const [key, url] of Object.entries(resourceUrls)) {
+    if (key.toLowerCase() === normalizedLower) return url
+  }
+  for (const [key, url] of Object.entries(resourceUrls)) {
+    if (basenameOf(key).toLowerCase() === baseLower) return url
+  }
+  return null
+}
+
+export function findMtlBlobUrl(resourceUrls: Record<string, string>): string | null {
+  for (const [key, url] of Object.entries(resourceUrls)) {
+    if (/\.mtl$/i.test(key) || /\.mtl$/i.test(basenameOf(key))) return url
   }
   return null
 }

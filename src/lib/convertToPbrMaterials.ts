@@ -117,18 +117,27 @@ function toStandardMaterial(source: NonPbrMaterial): MeshStandardMaterial {
 }
 
 export function convertNonPbrMaterialsToPbr(root: Object3D) {
+  const convertedBySource = new Map<Material, MeshStandardMaterial>()
+
   root.traverse(child => {
     if (!isMeshObject(child)) return
     const sourceMaterials = Array.isArray(child.material) ? child.material : [child.material]
     let replaced = false
     const converted = sourceMaterials.map(material => {
       if (!material || !isNonPbrLitMaterial(material)) return material
-      const standard = toStandardMaterial(material)
-      material.dispose()
+      let standard = convertedBySource.get(material)
+      if (!standard) {
+        standard = toStandardMaterial(material)
+        convertedBySource.set(material, standard)
+      }
       replaced = true
       return standard
     })
     if (!replaced) return
     child.material = Array.isArray(child.material) ? converted : converted[0]!
   })
+
+  for (const original of convertedBySource.keys()) {
+    original.dispose()
+  }
 }

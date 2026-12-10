@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron'
-import { constants as fsConstants, watch as fsWatch, type FSWatcher } from 'node:fs'
+import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import crypto from 'node:crypto'
@@ -16,8 +16,6 @@ import { needsExportMask } from '../src/lib/recordingPresets'
 import type {
   AppendRecordingFramePayload,
   FinishRecordingSessionPayload,
-  OpenedModel,
-  OpenedModelCompanion,
   OpenModelResult,
   RecordingExportFormat,
   RecordingImagesOptions,
@@ -27,30 +25,19 @@ import type {
   StartRecordingSessionPayload,
   WindowMenuAction,
 } from '../src/desktopTypes'
+import { isModelFileName } from '../src/lib/modelSource'
 import {
-  collectGltfSidecarUris,
-  collectMtlTextureUris,
-  collectObjMtllibs,
-  detectModelFormat,
-  isEncryptedModelFileName,
-  isFbxTextureFileName,
-  isModelFileName,
-  MODEL_FORMAT_LIST,
-  normalizeAssetPath,
-  stemFromName,
-} from '../src/lib/modelSource'
-import {
-  isSmshBytes,
-  packBundle,
-  unpackBundle,
-  SmshFormatError,
-} from '../src/lib/smsh/container'
-import {
-  isPermissionExpired,
   normalizePermissions,
   type ModelPermissions,
 } from '../src/lib/smsh/permissions'
-import { encryptSmsh, decryptSmsh } from './smshCrypto'
+import {
+  clearModelWatchers,
+  denyUnlessAllowed,
+  encryptModelFile,
+  readModelFile,
+  syncModelWatchers,
+  unlockModelFile,
+} from './modelFiles'
 import {
   isLocale,
   translate,
@@ -58,9 +45,7 @@ import {
   type MessageKey,
 } from '../src/i18n/messages'
 import {
-  DEFAULT_PREVIEW_THEME,
   isPreviewTheme,
-  type PreviewTheme,
 } from '../src/lib/previewTheme'
 import {
   addRecentPath,
@@ -85,97 +70,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 let mainWindow: BrowserWindow | null = null
 let appLocale: Locale = 'en'
-let appPreviewTheme: PreviewTheme = DEFAULT_PREVIEW_THEME
 /** Preferred cache/temp root from renderer prefs; empty = OS temp. */
 let appCacheDir = ''
-
-type ModelWatchEntry = {
-  watcher: FSWatcher
-  timer: ReturnType<typeof setTimeout> | null
-}
-
-const modelWatchers = new Map<string, ModelWatchEntry>()
-
-/** Permissions for unlocked .smsh models, keyed by absolute path (normalized). */
-const modelPermissionsByPath = new Map<string, ModelPermissions>()
-
-function normalizePermPath(filePath: string): string {
-  return path.resolve(filePath).replace(/\\/g, '/').toLowerCase()
-}
-
-function rememberPermissions(filePath: string, permissions: ModelPermissions | undefined) {
-  const key = normalizePermPath(filePath)
-  if (permissions) modelPermissionsByPath.set(key, permissions)
-  else modelPermissionsByPath.delete(key)
-}
-
-function getPermissionsForPath(filePath: string | undefined | null): ModelPermissions | null {
-  if (!filePath) return null
-  return modelPermissionsByPath.get(normalizePermPath(filePath)) ?? null
-}
-
-function denyUnlessAllowed(
-  sourcePath: string | undefined,
-  allowed: (p: ModelPermissions) => boolean,
-  reason: string
-): string | null {
-  const perms = getPermissionsForPath(sourcePath)
-  if (!perms) return null
-  if (!allowed(perms)) return reason
-  return null
-}
-
-function normalizeWatchPath(filePath: string): string {
-  return path.normalize(filePath.trim())
-}
-
-function clearModelWatchers() {
-  for (const entry of modelWatchers.values()) {
-    if (entry.timer) clearTimeout(entry.timer)
-    entry.watcher.close()
-  }
-  modelWatchers.clear()
-}
-
-function syncModelWatchers(paths: string[]) {
-  const wanted = new Set(
-    paths
-      .filter(p => typeof p === 'string' && p.trim() && path.isAbsolute(p))
-      .map(normalizeWatchPath)
-  )
-
-  for (const [watched, entry] of modelWatchers) {
-    if (wanted.has(watched)) continue
-    if (entry.timer) clearTimeout(entry.timer)
-    entry.watcher.close()
-    modelWatchers.delete(watched)
-  }
-
-  for (const filePath of wanted) {
-    if (modelWatchers.has(filePath)) continue
-    try {
-      const watcher = fsWatch(filePath, () => {
-        const entry = modelWatchers.get(filePath)
-        if (!entry) return
-        if (entry.timer) clearTimeout(entry.timer)
-        entry.timer = setTimeout(() => {
-          entry.timer = null
-          mainWindow?.webContents.send('desktop:model-file-changed', filePath)
-        }, 400)
-      })
-      watcher.on('error', () => {
-        const entry = modelWatchers.get(filePath)
-        if (!entry) return
-        if (entry.timer) clearTimeout(entry.timer)
-        entry.watcher.close()
-        modelWatchers.delete(filePath)
-      })
-      modelWatchers.set(filePath, { watcher, timer: null })
-    } catch {
-      /* Missing path or unsupported watch — skip. */
-    }
-  }
-}
 
 async function resolveTempRoot(): Promise<string> {
   const dir = appCacheDir.trim()
@@ -193,10 +89,6 @@ function t(key: MessageKey, vars?: Record<string, string | number>) {
   return translate(appLocale, key, vars)
 }
 
-function applyAppPreviewTheme(theme: PreviewTheme) {
-  appPreviewTheme = theme
-}
-
 type RecordingSession = {
   tempDir: string
   framesDir: string
@@ -211,13 +103,26 @@ type RecordingSession = {
 
 const recordingSessions = new Map<string, RecordingSession>()
 
+async function abortRecordingSessionById(sessionId: string): Promise<void> {
+  const session = recordingSessions.get(sessionId)
+  if (!session) return
+  recordingSessions.delete(sessionId)
+  await fs.rm(session.tempDir, { recursive: true, force: true }).catch(() => undefined)
+}
+
+function cleanupAllRecordingSessions(): void {
+  for (const sessionId of [...recordingSessions.keys()]) {
+    void abortRecordingSessionById(sessionId)
+  }
+}
+
 function stripVideoExtension(name: string) {
   return name.replace(/\.(webm|mp4)$/i, '')
 }
 
 function sanitizeRecordingStem(name: string) {
   const cleaned = name
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/[<>:"/\\|?*\p{Cc}]/gu, '_')
     .replace(/\s+/g, ' ')
     .trim()
   return cleaned || 'turntable'
@@ -279,6 +184,26 @@ async function allocateUniqueStem(dir: string, stem: string): Promise<string> {
   }
 }
 
+async function resolveExplicitOutputDir(
+  win: BrowserWindow,
+  rawOutputDir: string | undefined
+): Promise<{ dir: string; valid: boolean }> {
+  const outputDir = typeof rawOutputDir === 'string' ? rawOutputDir.trim() : ''
+  if (!outputDir) return { dir: '', valid: false }
+  if (await isWritableDirectory(outputDir)) {
+    return { dir: outputDir, valid: true }
+  }
+  await dialog.showMessageBox(win, {
+    type: 'warning',
+    title: t('record.outputDir.invalidTitle'),
+    message: t('record.outputDir.invalidMessage'),
+    detail: outputDir,
+    buttons: [t('common.ok')],
+    defaultId: 0,
+  })
+  return { dir: outputDir, valid: false }
+}
+
 /**
  * Resolve save path: silent write into outputDir when valid; otherwise Save As.
  * Uses the sanitized defaultName stem; allocateUniqueFilePath adds _1/_2 on collision.
@@ -299,19 +224,9 @@ async function resolveRecordingSavePath(options: {
         ? [{ name: 'MP4 Video', extensions: ['mp4'] }]
         : [{ name: 'MP4 + WebM', extensions: ['mp4'] }]
 
-  const outputDir = typeof options.outputDir === 'string' ? options.outputDir.trim() : ''
-  if (outputDir) {
-    if (await isWritableDirectory(outputDir)) {
-      return allocateUniqueFilePath(outputDir, stem, defaultExt)
-    }
-    await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: t('record.outputDir.invalidTitle'),
-      message: t('record.outputDir.invalidMessage'),
-      detail: outputDir,
-      buttons: [t('common.ok')],
-      defaultId: 0,
-    })
+  const { dir: outputDir, valid } = await resolveExplicitOutputDir(mainWindow, options.outputDir)
+  if (valid) {
+    return allocateUniqueFilePath(outputDir, stem, defaultExt)
   }
 
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -330,21 +245,10 @@ async function resolveImagesOutputBase(options: {
   if (!mainWindow) return null
 
   const baseStem = buildRecordingStem(options.defaultName)
-  const outputDir = typeof options.outputDir === 'string' ? options.outputDir.trim() : ''
-
-  if (outputDir) {
-    if (await isWritableDirectory(outputDir)) {
-      const stem = await allocateUniqueStem(outputDir, baseStem)
-      return { dir: outputDir, stem }
-    }
-    await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: t('record.outputDir.invalidTitle'),
-      message: t('record.outputDir.invalidMessage'),
-      detail: outputDir,
-      buttons: [t('common.ok')],
-      defaultId: 0,
-    })
+  const { dir: outputDir, valid } = await resolveExplicitOutputDir(mainWindow, options.outputDir)
+  if (valid) {
+    const stem = await allocateUniqueStem(outputDir, baseStem)
+    return { dir: outputDir, stem }
   }
 
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -361,307 +265,11 @@ async function resolveImagesOutputBase(options: {
   return { dir, stem }
 }
 
-function toArrayBuffer(buffer: Buffer): ArrayBuffer {
-  const copy = new Uint8Array(buffer.byteLength)
-  copy.set(buffer)
-  return copy.buffer
-}
-
-async function readCompanionFile(baseDir: string, relativePath: string): Promise<OpenedModelCompanion> {
-  const normalized = normalizeAssetPath(relativePath)
-  const absolute = path.resolve(baseDir, normalized)
-  const relative = path.relative(baseDir, absolute)
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`Invalid sidecar path: ${relativePath}`)
-  }
-  const buffer = await fs.readFile(absolute)
-  return { relativePath: normalized, data: toArrayBuffer(buffer) }
-}
-
-async function collectSidecars(filePath: string, format: NonNullable<ReturnType<typeof detectModelFormat>>, mainData: ArrayBuffer): Promise<OpenedModelCompanion[]> {
-  const baseDir = path.dirname(filePath)
-  const companions: OpenedModelCompanion[] = []
-  const seen = new Set<string>()
-
-  const add = async (uri: string) => {
-    const key = normalizeAssetPath(uri).toLowerCase()
-    if (seen.has(key)) return
-    seen.add(key)
-    companions.push(await readCompanionFile(baseDir, uri))
-  }
-
-  if (format === 'glb') return companions
-
-  if (format === 'gltf') {
-    let json: unknown
-    try {
-      json = JSON.parse(new TextDecoder('utf-8').decode(mainData))
-    } catch {
-      throw new Error('Invalid .gltf file (JSON parse failed).')
-    }
-    for (const uri of collectGltfSidecarUris(json)) {
-      try {
-        await add(uri)
-      } catch (err) {
-        throw new Error(
-          `Missing glTF dependency "${uri}": ${err instanceof Error ? err.message : String(err)}`
-        )
-      }
-    }
-    return companions
-  }
-
-  if (format === 'fbx') {
-    const stem = stemFromName(filePath)
-    try {
-      const entries = await fs.readdir(baseDir, { withFileTypes: true })
-      for (const entry of entries) {
-        if (!entry.isFile() || !isFbxTextureFileName(entry.name)) continue
-        try {
-          await add(entry.name)
-        } catch {
-          /* optional textures */
-        }
-      }
-    } catch {
-      /* ignore unreadable directory */
-    }
-    const fbmDir = path.join(baseDir, `${stem}.fbm`)
-    try {
-      const fbmEntries = await fs.readdir(fbmDir, { withFileTypes: true })
-      for (const entry of fbmEntries) {
-        if (!entry.isFile() || !isFbxTextureFileName(entry.name)) continue
-        try {
-          await add(`${stem}.fbm/${entry.name}`)
-        } catch {
-          /* optional textures */
-        }
-      }
-    } catch {
-      /* no .fbm folder */
-    }
-    return companions
-  }
-
-  if (format !== 'obj') return companions
-
-  const objText = new TextDecoder('utf-8').decode(mainData)
-  for (const mtl of collectObjMtllibs(objText)) {
-    try {
-      await add(mtl)
-    } catch (err) {
-      throw new Error(
-        `Missing MTL "${mtl}": ${err instanceof Error ? err.message : String(err)}`
-      )
-    }
-    const mtlCompanion = companions.find(c => c.relativePath === normalizeAssetPath(mtl))
-    if (!mtlCompanion) continue
-    const mtlText = new TextDecoder('utf-8').decode(mtlCompanion.data)
-    for (const tex of collectMtlTextureUris(mtlText)) {
-      try {
-        await add(tex)
-      } catch (err) {
-        throw new Error(
-          `Missing texture "${tex}": ${err instanceof Error ? err.message : String(err)}`
-        )
-      }
-    }
-  }
-  return companions
-}
-
-async function peekSmshMagic(filePath: string): Promise<boolean> {
-  const handle = await fs.open(filePath, 'r')
-  try {
-    const buf = Buffer.alloc(6)
-    const { bytesRead } = await handle.read(buf, 0, 6, 0)
-    if (bytesRead < 6) return false
-    return isSmshBytes(new Uint8Array(buf.buffer, buf.byteOffset, 6))
-  } finally {
-    await handle.close()
-  }
-}
-
-function uint8ToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength)
-  copy.set(bytes)
-  return copy.buffer
-}
-
-async function readModelFile(filePath: string): Promise<OpenModelResult> {
-  if (isEncryptedModelFileName(filePath)) {
-    return {
-      kind: 'locked',
-      name: path.basename(filePath),
-      path: filePath,
-    }
-  }
-
-  const format = detectModelFormat(filePath)
-  if (!format) {
-    if (await peekSmshMagic(filePath)) {
-      return {
-        kind: 'locked',
-        name: path.basename(filePath),
-        path: filePath,
-      }
-    }
-    throw new Error(`Not a supported model file (${MODEL_FORMAT_LIST})`)
-  }
-
-  const buffer = await fs.readFile(filePath)
-  if (isSmshBytes(new Uint8Array(buffer.buffer, buffer.byteOffset, Math.min(6, buffer.byteLength)))) {
-    return {
-      kind: 'locked',
-      name: path.basename(filePath),
-      path: filePath,
-    }
-  }
-
-  const data = toArrayBuffer(buffer)
-  const companions = await collectSidecars(filePath, format, data)
-  return {
-    kind: 'model',
-    name: path.basename(filePath),
-    path: filePath,
-    data,
-    format,
-    companions,
-  }
-}
-
 async function readModelFileAndRemember(filePath: string): Promise<OpenModelResult> {
   const model = await readModelFile(filePath)
   await addRecentPath(filePath)
   notifyRecentPathsChanged()
   return model
-}
-
-async function unlockModelFile(
-  filePath: string,
-  password: string
-): Promise<
-  | { ok: true; model: OpenedModel }
-  | { ok: false; reason: 'bad-password' | 'expired' | string }
-> {
-  try {
-    const buffer = await fs.readFile(filePath)
-    const fileBytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-    let decrypted: Awaited<ReturnType<typeof decryptSmsh>>
-    try {
-      decrypted = await decryptSmsh(fileBytes, password)
-    } catch (err) {
-      if (err instanceof SmshFormatError) {
-        return { ok: false, reason: 'bad-password' }
-      }
-      throw err
-    }
-
-    const permissions = normalizePermissions(decrypted.permissions)
-    if (isPermissionExpired(permissions)) {
-      return { ok: false, reason: 'expired' }
-    }
-
-    const bundle = unpackBundle(decrypted.plaintext)
-    const mainEntry = bundle.entries.find(e => e.path === bundle.manifest.mainPath)
-    if (!mainEntry) {
-      return { ok: false, reason: 'Bundle missing main entry' }
-    }
-
-    const companions: OpenedModelCompanion[] = bundle.entries
-      .filter(e => e.path !== bundle.manifest.mainPath)
-      .map(e => ({
-        relativePath: e.path,
-        data: uint8ToArrayBuffer(e.data),
-      }))
-
-    const model: OpenedModel = {
-      name: path.basename(filePath),
-      path: filePath,
-      data: uint8ToArrayBuffer(mainEntry.data),
-      format: bundle.manifest.format,
-      companions,
-      permissions,
-    }
-
-    rememberPermissions(filePath, permissions)
-    await addRecentPath(filePath)
-    notifyRecentPathsChanged()
-    return { ok: true, model }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    return { ok: false, reason }
-  }
-}
-
-async function buildEncryptedSmshBytes(
-  sourcePath: string,
-  password: string,
-  permissions: ModelPermissions
-): Promise<Uint8Array> {
-  const opened = await readModelFile(sourcePath)
-  if (opened.kind !== 'model') {
-    throw new Error('Source is not a plain model file')
-  }
-
-  const mainPath = opened.name || path.basename(sourcePath)
-  const entries = [
-    { path: mainPath, data: new Uint8Array(opened.data) },
-    ...(opened.companions ?? []).map(c => ({
-      path: c.relativePath,
-      data: new Uint8Array(c.data),
-    })),
-  ]
-  const plaintext = packBundle({
-    manifest: {
-      format: opened.format,
-      mainPath,
-      entries: entries.map(e => ({ path: e.path, byteLength: e.data.byteLength })),
-    },
-    entries,
-  })
-
-  return encryptSmsh({ plaintext, password, permissions: normalizePermissions(permissions) })
-}
-
-async function encryptModelFile(payload: {
-  sourcePath: string
-  password: string
-  permissions: ModelPermissions
-}): Promise<{ ok: true; path: string } | { ok: false; reason: string }> {
-  if (!mainWindow) return { ok: false, reason: 'No window' }
-
-  const sourcePath = typeof payload?.sourcePath === 'string' ? payload.sourcePath.trim() : ''
-  if (!sourcePath) return { ok: false, reason: 'Missing source path' }
-  if (isEncryptedModelFileName(sourcePath)) {
-    return { ok: false, reason: 'Source is already an encrypted .smsh file' }
-  }
-
-  const password = typeof payload?.password === 'string' ? payload.password : ''
-  if (!password) return { ok: false, reason: 'Missing password' }
-
-  try {
-    const encrypted = await buildEncryptedSmshBytes(sourcePath, password, payload.permissions)
-
-    const stem = stemFromName(sourcePath).replace(/[<>:"/\\|?*]/g, '_') || 'model'
-    const result = await dialog.showSaveDialog(mainWindow, {
-      title: t('menu.encryptDialogTitle'),
-      defaultPath: `${stem}.smsh`,
-      filters: [{ name: t('menu.filterSmsh'), extensions: ['smsh'] }],
-    })
-    if (result.canceled || !result.filePath) {
-      return { ok: false, reason: 'canceled' }
-    }
-    const outPath = result.filePath.toLowerCase().endsWith('.smsh')
-      ? result.filePath
-      : `${result.filePath}.smsh`
-
-    await fs.writeFile(outPath, Buffer.from(encrypted))
-    return { ok: true, path: outPath }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    return { ok: false, reason }
-  }
 }
 
 async function openRecentModel(filePath: string) {
@@ -1044,6 +652,7 @@ function createWindow() {
   }
 
   mainWindow.on('closed', () => {
+    cleanupAllRecordingSessions()
     mainWindow = null
   })
 }
@@ -1114,7 +723,12 @@ if (!gotSingleInstanceLock) {
 
 app.on('window-all-closed', () => {
   clearModelWatchers()
+  cleanupAllRecordingSessions()
   if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('will-quit', () => {
+  cleanupAllRecordingSessions()
 })
 
 ipcMain.handle('desktop:open-model', async () => openModelDialog())
@@ -1128,7 +742,7 @@ ipcMain.handle(
     const password = typeof payload?.password === 'string' ? payload.password : ''
     if (!filePath) return { ok: false as const, reason: 'Missing path' }
     if (!password) return { ok: false as const, reason: 'Missing password' }
-    return unlockModelFile(filePath, password)
+    return unlockModelFile(filePath, password, notifyRecentPathsChanged)
   }
 )
 
@@ -1142,6 +756,8 @@ ipcMain.handle(
       sourcePath: payload?.sourcePath ?? '',
       password: payload?.password ?? '',
       permissions: normalizePermissions(payload?.permissions),
+      win: mainWindow,
+      t,
     })
   }
 )
@@ -1224,6 +840,9 @@ ipcMain.handle(
   async (_event, payload: AppendRecordingFramePayload) => {
     const session = recordingSessions.get(payload.sessionId)
     if (!session) throw new Error('Unknown recording session')
+    if (!Number.isInteger(payload.index) || payload.index < 0) {
+      throw new Error(`Invalid frame index: ${String(payload.index)}`)
+    }
 
     const indexStr = String(payload.index).padStart(6, '0')
     const framePath = path.join(session.framesDir, `frame_${indexStr}.png`)
@@ -1232,6 +851,14 @@ ipcMain.handle(
       const maskPath = path.join(session.masksDir, `frame_${indexStr}_mask.png`)
       await fs.writeFile(maskPath, Buffer.from(payload.maskData))
     }
+  }
+)
+
+ipcMain.handle(
+  'desktop:abort-recording-session',
+  async (_event, sessionId: string) => {
+    if (typeof sessionId !== 'string' || !sessionId) return
+    await abortRecordingSessionById(sessionId)
   }
 )
 
@@ -1246,7 +873,10 @@ ipcMain.handle(
     try {
       const { tempDir, framesDir, defaultName, format, quality, fps, images } = session
       const outputFps = payload.fps > 0 ? payload.fps : fps
-      if (payload.frameCount <= 0) {
+      if (!Number.isFinite(outputFps) || outputFps <= 0 || outputFps > 240) {
+        return { ok: false as const, reason: 'Invalid recording FPS.' }
+      }
+      if (!Number.isInteger(payload.frameCount) || payload.frameCount <= 0) {
         return { ok: false as const, reason: 'No frames captured; recording failed.' }
       }
 
@@ -1349,6 +979,12 @@ ipcMain.handle(
   'desktop:save-recording',
   async (_event, payload: SaveRecordingPayload) => {
     if (!mainWindow) return { ok: false as const, reason: 'No window' }
+    const denied = denyUnlessAllowed(
+      payload?.sourcePath,
+      p => p.allowRecordVideo,
+      'permission-denied'
+    )
+    if (denied) return { ok: false as const, reason: denied }
 
     const format = payload.format
     const chosenPath = await resolveRecordingSavePath({
@@ -1492,7 +1128,7 @@ ipcMain.handle('desktop:set-cache-dir', async (_event, dir: string) => {
 })
 
 ipcMain.handle('desktop:set-watched-model-paths', async (_event, paths: string[]) => {
-  syncModelWatchers(Array.isArray(paths) ? paths : [])
+  syncModelWatchers(Array.isArray(paths) ? paths : [], () => mainWindow)
 })
 
 ipcMain.handle('desktop:read-model-path', async (_event, filePath: string) => {
@@ -1583,7 +1219,6 @@ ipcMain.handle('desktop:set-locale', async (_event, locale: string) => {
 
 ipcMain.handle('desktop:set-preview-theme', async (_event, theme: string) => {
   if (!isPreviewTheme(theme)) return
-  applyAppPreviewTheme(theme)
 })
 
 ipcMain.handle('desktop:open-default-apps-settings', async (_event, ext?: string) => {

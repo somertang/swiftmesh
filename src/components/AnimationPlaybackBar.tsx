@@ -1,4 +1,5 @@
 import IconButton from '@mui/material/IconButton'
+import { useEffect, useState } from 'react'
 import { Icon } from '../icons'
 import { useT } from '../i18n'
 import type { AnimationClip } from 'three'
@@ -9,6 +10,7 @@ type AnimationPlaybackBarProps = {
   playing: boolean
   loop: boolean
   time: number
+  subscribeTime?: (listener: (time: number) => void) => () => void
   onClipChange: (index: number) => void
   onTogglePlay: () => void
   onSeek: (time: number) => void
@@ -29,12 +31,24 @@ export function AnimationPlaybackBar({
   playing,
   loop,
   time,
+  subscribeTime,
   onClipChange,
   onTogglePlay,
   onSeek,
   onToggleLoop,
 }: AnimationPlaybackBarProps) {
   const t = useT()
+  const [liveTime, setLiveTime] = useState(time)
+
+  useEffect(() => {
+    setLiveTime(time)
+  }, [time])
+
+  useEffect(() => {
+    if (!subscribeTime) return
+    return subscribeTime(nextTime => setLiveTime(nextTime))
+  }, [subscribeTime])
+
   if (clips.length === 0) return null
 
   const clip = clips[clipIndex] ?? clips[0]!
@@ -71,16 +85,16 @@ export function AnimationPlaybackBar({
         min={0}
         max={duration || 0}
         step={0.001}
-        value={Math.min(time, duration)}
+        value={Math.min(liveTime, duration)}
         aria-valuemin={0}
         aria-valuemax={duration}
-        aria-valuenow={time}
+        aria-valuenow={liveTime}
         aria-label={t('anim.aria')}
         disabled={duration <= 0}
         onChange={event => onSeek(Number(event.target.value))}
       />
       <span className="animation-playback-time" aria-hidden>
-        {formatClock(time)} / {formatClock(duration)}
+        {formatClock(liveTime)} / {formatClock(duration)}
       </span>
       <IconButton
         size="small"

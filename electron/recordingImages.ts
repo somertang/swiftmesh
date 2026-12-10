@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createWriteStream } from 'node:fs'
-import sharp from 'sharp'
+import sharp, { type OverlayOptions, type Sharp } from 'sharp'
 import yazl from 'yazl'
 import type {
   AtlasPackMode,
@@ -65,12 +65,12 @@ async function encodeImageBuffer(
 }
 
 function applyAtlasEncode(
-  pipeline: sharp.Sharp,
+  pipeline: Sharp,
   imageFormat: RecordingImageFormat,
   imageQuality: number,
   exportBackground: boolean,
   imageFlattenColor?: string
-): sharp.Sharp {
+): Sharp {
   switch (imageFormat) {
     case 'jpeg':
       pipeline = pipeline.flatten({
@@ -140,6 +140,7 @@ export async function zipDirectory(sourceDir: string, zipPath: string): Promise<
   const zipfile = new yazl.ZipFile()
 
   await new Promise<void>((resolve, reject) => {
+    zipfile.outputStream.on('error', reject)
     zipfile.outputStream
       .pipe(createWriteStream(zipPath))
       .on('close', () => resolve())
@@ -152,42 +153,66 @@ export async function zipDirectory(sourceDir: string, zipPath: string): Promise<
   })
 }
 
-async function buildPreserveAtlasSheets(options: {
-  framesDir: string
+type AtlasSheetCommonOptions = {
+  inputDir: string
   frameCount: number
   outputDir: string
   stem: string
-  imageFormat: RecordingImageFormat
-  imageQuality: number
-  exportBackground: boolean
-  imageFlattenColor?: string
   tileW: number
   tileH: number
   maxEdge: number
   onProgress?: (percent: number) => void
-}): Promise<string[]> {
-  const {
-    framesDir,
-    frameCount,
-    outputDir,
-    stem,
-    imageFormat,
-    imageQuality,
-    exportBackground,
-    imageFlattenColor,
-    tileW,
-    tileH,
-    maxEdge,
-    onProgress,
-  } = options
+} & (
+  | {
+      isMask: true
+    }
+  | {
+      isMask: false
+      imageFormat: RecordingImageFormat
+      imageQuality: number
+      exportBackground: boolean
+      imageFlattenColor?: string
+    }
+)
 
+function atlasSheetFileName(stem: string, sheetIndex: string, options: AtlasSheetCommonOptions): string {
+  if (options.isMask) return `${stem}_atlas_${sheetIndex}_mask.png`
+  const ext = imageFileExtension(options.imageFormat)
+  return `${stem}_atlas_${sheetIndex}.${ext}`
+}
+
+function finalizeAtlasPipeline(
+  pipeline: Sharp,
+  options: AtlasSheetCommonOptions
+): Sharp {
+  if (options.isMask) return pipeline.png()
+  return applyAtlasEncode(
+    pipeline,
+    options.imageFormat,
+    options.imageQuality,
+    options.exportBackground,
+    options.imageFlattenColor
+  )
+}
+
+function atlasInputPath(options: AtlasSheetCommonOptions, frameIndex: number): string {
+  return options.isMask
+    ? frameMaskPngPath(options.inputDir, frameIndex)
+    : framePngPath(options.inputDir, frameIndex)
+}
+
+function atlasCanvasBackground(isMask: boolean) {
+  return { r: 0, g: 0, b: 0, alpha: isMask ? 255 : 0 }
+}
+
+async function buildPreserveAtlasSheets(options: AtlasSheetCommonOptions): Promise<string[]> {
+  const { frameCount, outputDir, stem, tileW, tileH, maxEdge, onProgress } = options
   const { colsMax, rowsMax, tilesPerSheet, sheetCount } = atlasLayout(
     tileW,
     tileH,
     frameCount,
     maxEdge
   )
-  const ext = imageFileExtension(imageFormat)
   const paths: string[] = []
 
   for (let sheet = 0; sheet < sheetCount; sheet++) {
@@ -199,37 +224,32 @@ async function buildPreserveAtlasSheets(options: {
     const canvasW = cols * tileW
     const canvasH = rows * tileH
 
-    const composites: sharp.OverlayOptions[] = []
+    const composites: OverlayOptions[] = []
     for (let i = 0; i < count; i++) {
       const frameIndex = start + i
       const col = i % cols
       const row = Math.floor(i / cols)
       composites.push({
-        input: framePngPath(framesDir, frameIndex),
+        input: atlasInputPath(options, frameIndex),
         left: col * tileW,
         top: row * tileH,
       })
     }
 
-    let pipeline = sharp({
-      create: {
-        width: canvasW,
-        height: canvasH,
-        channels: 4,
-        background: { r: 0, g: 0, b: 0, alpha: 0 },
-      },
-    }).composite(composites)
-
-    pipeline = applyAtlasEncode(
-      pipeline,
-      imageFormat,
-      imageQuality,
-      exportBackground,
-      imageFlattenColor
+    const pipeline = finalizeAtlasPipeline(
+      sharp({
+        create: {
+          width: canvasW,
+          height: canvasH,
+          channels: 4,
+          background: atlasCanvasBackground(options.isMask),
+        },
+      }).composite(composites),
+      options
     )
 
     const sheetIndex = String(sheet + 1).padStart(2, '0')
-    const outPath = path.join(outputDir, `${stem}_atlas_${sheetIndex}.${ext}`)
+    const outPath = path.join(outputDir, atlasSheetFileName(stem, sheetIndex, options))
     await pipeline.toFile(outPath)
     paths.push(outPath)
     onProgress?.(Math.round(((sheet + 1) / sheetCount) * 100))
@@ -243,35 +263,8 @@ async function buildPreserveAtlasSheets(options: {
  * resolution then scaling the whole canvas down to fit maxEdge — implemented
  * by resizing tiles first to avoid huge intermediate bitmaps.
  */
-async function buildFitSingleAtlasSheet(options: {
-  framesDir: string
-  frameCount: number
-  outputDir: string
-  stem: string
-  imageFormat: RecordingImageFormat
-  imageQuality: number
-  exportBackground: boolean
-  imageFlattenColor?: string
-  tileW: number
-  tileH: number
-  maxEdge: number
-  onProgress?: (percent: number) => void
-}): Promise<string[]> {
-  const {
-    framesDir,
-    frameCount,
-    outputDir,
-    stem,
-    imageFormat,
-    imageQuality,
-    exportBackground,
-    imageFlattenColor,
-    tileW,
-    tileH,
-    maxEdge,
-    onProgress,
-  } = options
-
+async function buildFitSingleAtlasSheet(options: AtlasSheetCommonOptions): Promise<string[]> {
+  const { frameCount, outputDir, stem, tileW, tileH, maxEdge, onProgress } = options
   const { cols, rows } = singleSheetGrid(frameCount)
   const fullW = cols * tileW
   const fullH = rows * tileH
@@ -281,17 +274,15 @@ async function buildFitSingleAtlasSheet(options: {
   const canvasW = cols * outTileW
   const canvasH = rows * outTileH
 
-  const composites: sharp.OverlayOptions[] = []
+  const composites: OverlayOptions[] = []
   for (let i = 0; i < frameCount; i++) {
     const col = i % cols
     const row = Math.floor(i / cols)
+    const srcPath = atlasInputPath(options, i)
     const resized =
       outTileW === tileW && outTileH === tileH
-        ? framePngPath(framesDir, i)
-        : await sharp(framePngPath(framesDir, i))
-            .resize(outTileW, outTileH, { fit: 'fill' })
-            .png()
-            .toBuffer()
+        ? srcPath
+        : await sharp(srcPath).resize(outTileW, outTileH, { fit: 'fill' }).png().toBuffer()
     composites.push({
       input: resized,
       left: col * outTileW,
@@ -300,25 +291,19 @@ async function buildFitSingleAtlasSheet(options: {
     onProgress?.(Math.round(((i + 1) / frameCount) * 90))
   }
 
-  let pipeline = sharp({
-    create: {
-      width: canvasW,
-      height: canvasH,
-      channels: 4,
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-    },
-  }).composite(composites)
-
-  pipeline = applyAtlasEncode(
-    pipeline,
-    imageFormat,
-    imageQuality,
-    exportBackground,
-    imageFlattenColor
+  const pipeline = finalizeAtlasPipeline(
+    sharp({
+      create: {
+        width: canvasW,
+        height: canvasH,
+        channels: 4,
+        background: atlasCanvasBackground(options.isMask),
+      },
+    }).composite(composites),
+    options
   )
 
-  const ext = imageFileExtension(imageFormat)
-  const outPath = path.join(outputDir, `${stem}_atlas_01.${ext}`)
+  const outPath = path.join(outputDir, atlasSheetFileName(stem, '01', options))
   await pipeline.toFile(outPath)
   onProgress?.(100)
   return [outPath]
@@ -362,25 +347,9 @@ export async function buildAtlasSheets(options: {
 
   await fs.mkdir(outputDir, { recursive: true })
 
-  if (packMode === 'fitSingle') {
-    return buildFitSingleAtlasSheet({
-      framesDir,
-      frameCount,
-      outputDir,
-      stem,
-      imageFormat,
-      imageQuality,
-      exportBackground,
-      imageFlattenColor,
-      tileW,
-      tileH,
-      maxEdge,
-      onProgress,
-    })
-  }
-
-  return buildPreserveAtlasSheets({
-    framesDir,
+  const common: AtlasSheetCommonOptions = {
+    isMask: false,
+    inputDir: framesDir,
     frameCount,
     outputDir,
     stem,
@@ -392,124 +361,10 @@ export async function buildAtlasSheets(options: {
     tileH,
     maxEdge,
     onProgress,
-  })
-}
-
-async function buildPreserveMaskAtlasSheets(options: {
-  masksDir: string
-  frameCount: number
-  outputDir: string
-  stem: string
-  tileW: number
-  tileH: number
-  maxEdge: number
-  onProgress?: (percent: number) => void
-}): Promise<string[]> {
-  const { masksDir, frameCount, outputDir, stem, tileW, tileH, maxEdge, onProgress } = options
-
-  const { colsMax, rowsMax, tilesPerSheet, sheetCount } = atlasLayout(
-    tileW,
-    tileH,
-    frameCount,
-    maxEdge
-  )
-  const paths: string[] = []
-
-  for (let sheet = 0; sheet < sheetCount; sheet++) {
-    const start = sheet * tilesPerSheet
-    const end = Math.min(frameCount, start + tilesPerSheet)
-    const count = end - start
-    const cols = Math.min(colsMax, Math.max(1, Math.ceil(Math.sqrt(count))))
-    const rows = Math.min(rowsMax, Math.ceil(count / cols))
-    const canvasW = cols * tileW
-    const canvasH = rows * tileH
-
-    const composites: sharp.OverlayOptions[] = []
-    for (let i = 0; i < count; i++) {
-      const frameIndex = start + i
-      const col = i % cols
-      const row = Math.floor(i / cols)
-      composites.push({
-        input: frameMaskPngPath(masksDir, frameIndex),
-        left: col * tileW,
-        top: row * tileH,
-      })
-    }
-
-    const sheetIndex = String(sheet + 1).padStart(2, '0')
-    const outPath = path.join(outputDir, `${stem}_atlas_${sheetIndex}_mask.png`)
-    await sharp({
-      create: {
-        width: canvasW,
-        height: canvasH,
-        channels: 4,
-        background: { r: 0, g: 0, b: 0, alpha: 255 },
-      },
-    })
-      .composite(composites)
-      .png()
-      .toFile(outPath)
-    paths.push(outPath)
-    onProgress?.(Math.round(((sheet + 1) / sheetCount) * 100))
   }
-
-  return paths
-}
-
-async function buildFitSingleMaskAtlasSheet(options: {
-  masksDir: string
-  frameCount: number
-  outputDir: string
-  stem: string
-  tileW: number
-  tileH: number
-  maxEdge: number
-  onProgress?: (percent: number) => void
-}): Promise<string[]> {
-  const { masksDir, frameCount, outputDir, stem, tileW, tileH, maxEdge, onProgress } = options
-
-  const { cols, rows } = singleSheetGrid(frameCount)
-  const fullW = cols * tileW
-  const fullH = rows * tileH
-  const scale = Math.min(1, maxEdge / fullW, maxEdge / fullH)
-  const outTileW = Math.max(1, Math.floor(tileW * scale))
-  const outTileH = Math.max(1, Math.floor(tileH * scale))
-  const canvasW = cols * outTileW
-  const canvasH = rows * outTileH
-
-  const composites: sharp.OverlayOptions[] = []
-  for (let i = 0; i < frameCount; i++) {
-    const col = i % cols
-    const row = Math.floor(i / cols)
-    const resized =
-      outTileW === tileW && outTileH === tileH
-        ? frameMaskPngPath(masksDir, i)
-        : await sharp(frameMaskPngPath(masksDir, i))
-            .resize(outTileW, outTileH, { fit: 'fill' })
-            .png()
-            .toBuffer()
-    composites.push({
-      input: resized,
-      left: col * outTileW,
-      top: row * outTileH,
-    })
-    onProgress?.(Math.round(((i + 1) / frameCount) * 90))
-  }
-
-  const outPath = path.join(outputDir, `${stem}_atlas_01_mask.png`)
-  await sharp({
-    create: {
-      width: canvasW,
-      height: canvasH,
-      channels: 4,
-      background: { r: 0, g: 0, b: 0, alpha: 255 },
-    },
-  })
-    .composite(composites)
-    .png()
-    .toFile(outPath)
-  onProgress?.(100)
-  return [outPath]
+  return packMode === 'fitSingle'
+    ? buildFitSingleAtlasSheet(common)
+    : buildPreserveAtlasSheets(common)
 }
 
 export async function buildMaskAtlasSheets(options: {
@@ -542,21 +397,9 @@ export async function buildMaskAtlasSheets(options: {
 
   await fs.mkdir(outputDir, { recursive: true })
 
-  if (packMode === 'fitSingle') {
-    return buildFitSingleMaskAtlasSheet({
-      masksDir,
-      frameCount,
-      outputDir,
-      stem,
-      tileW,
-      tileH,
-      maxEdge,
-      onProgress,
-    })
-  }
-
-  return buildPreserveMaskAtlasSheets({
-    masksDir,
+  const common: AtlasSheetCommonOptions = {
+    isMask: true,
+    inputDir: masksDir,
     frameCount,
     outputDir,
     stem,
@@ -564,7 +407,10 @@ export async function buildMaskAtlasSheets(options: {
     tileH,
     maxEdge,
     onProgress,
-  })
+  }
+  return packMode === 'fitSingle'
+    ? buildFitSingleAtlasSheet(common)
+    : buildPreserveAtlasSheets(common)
 }
 
 export type FinishImagesResult = {
@@ -631,8 +477,26 @@ export async function finishImagesExport(options: {
         primaryPath = zipPath
       } else {
         const destDir = path.join(outputDir, `${stem}_frames`)
-        await fs.rm(destDir, { recursive: true, force: true }).catch(() => undefined)
-        await fs.rename(framesOutDir, destDir)
+        const backupDir = path.join(workRoot, `${stem}_frames_prev`)
+        let movedOld = false
+        try {
+          await fs.access(destDir)
+          await fs.rename(destDir, backupDir)
+          movedOld = true
+        } catch {
+          // destDir does not exist yet
+        }
+        try {
+          await fs.rename(framesOutDir, destDir)
+        } catch (err) {
+          if (movedOld) {
+            await fs.rename(backupDir, destDir).catch(() => undefined)
+          }
+          throw err
+        }
+        if (movedOld) {
+          await fs.rm(backupDir, { recursive: true, force: true }).catch(() => undefined)
+        }
         paths.push(destDir)
         primaryPath = destDir
       }

@@ -105,6 +105,45 @@ describe('container header', () => {
     expect(isSmshBytes(SMSH_MAGIC)).toBe(true)
     expect(isSmshBytes(new Uint8Array([1, 2, 3]))).toBe(false)
   })
+
+  it('rejects out-of-bounds scrypt parameters and oversized permissions', () => {
+    const permissionsBytes = serializePermissions(DEFAULT_MODEL_PERMISSIONS)
+    const badN = encodeHeader({
+      formatVersion: SMSH_FORMAT_VERSION,
+      mode: SMSH_MODE_ENCRYPTED,
+      scryptN: 1 << 25,
+      scryptR: 8,
+      scryptP: 1,
+      salt: new Uint8Array(16),
+      nonce: new Uint8Array(12),
+      permissionsBytes,
+    })
+    expect(() => decodeHeader(badN)).toThrow(SmshFormatError)
+
+    const nonPow2 = encodeHeader({
+      formatVersion: SMSH_FORMAT_VERSION,
+      mode: SMSH_MODE_ENCRYPTED,
+      scryptN: 1025,
+      scryptR: 8,
+      scryptP: 1,
+      salt: new Uint8Array(16),
+      nonce: new Uint8Array(12),
+      permissionsBytes,
+    })
+    expect(() => decodeHeader(nonPow2)).toThrow(SmshFormatError)
+
+    const badR = encodeHeader({
+      formatVersion: SMSH_FORMAT_VERSION,
+      mode: SMSH_MODE_ENCRYPTED,
+      scryptN: 1024,
+      scryptR: 512,
+      scryptP: 1,
+      salt: new Uint8Array(16),
+      nonce: new Uint8Array(12),
+      permissionsBytes,
+    })
+    expect(() => decodeHeader(badR)).toThrow(SmshFormatError)
+  })
 })
 
 describe('bundle pack/unpack', () => {
@@ -149,5 +188,44 @@ describe('bundle pack/unpack', () => {
     const unpacked = unpackBundle(packed)
     expect(unpacked.entries).toHaveLength(1)
     expect(unpacked.manifest.format).toBe('glb')
+  })
+
+  it('rejects path traversal, duplicate paths, and manifest mismatches', () => {
+    const data = new Uint8Array([1, 2, 3, 4])
+    const traversal = packBundle({
+      manifest: {
+        format: 'glb',
+        mainPath: '../escape.glb',
+        entries: [{ path: '../escape.glb', byteLength: 4 }],
+      },
+      entries: [{ path: '../escape.glb', data }],
+    })
+    expect(() => unpackBundle(traversal)).toThrow(SmshFormatError)
+
+    const duplicate = packBundle({
+      manifest: {
+        format: 'glb',
+        mainPath: 'a.glb',
+        entries: [
+          { path: 'a.glb', byteLength: 4 },
+          { path: 'a.glb', byteLength: 4 },
+        ],
+      },
+      entries: [
+        { path: 'a.glb', data },
+        { path: 'a.glb', data },
+      ],
+    })
+    expect(() => unpackBundle(duplicate)).toThrow(SmshFormatError)
+
+    const mismatch = packBundle({
+      manifest: {
+        format: 'glb',
+        mainPath: 'a.glb',
+        entries: [{ path: 'a.glb', byteLength: 99 }],
+      },
+      entries: [{ path: 'a.glb', data }],
+    })
+    expect(() => unpackBundle(mismatch)).toThrow(SmshFormatError)
   })
 })

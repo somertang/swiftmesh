@@ -4,21 +4,15 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { configureFbxLoader } from '../configureFbxLoader'
-import { configureGltfLoader } from '../configureGltfLoader'
+import { configureGltfLoader, getOffscreenKtx2Loader } from '../configureGltfLoader'
 import { convertNonPbrMaterialsToPbr } from '../convertToPbrMaterials'
 import {
   attachResourceUrlModifier,
-  basenameOf,
+  findMtlBlobUrl,
+  revokeModelSource,
   type ModelSource,
 } from '../modelSource'
 import { waitForObjectTextures } from './sanitizeTexturesForGltfExport'
-
-function findMtlBlobUrl(resourceUrls: Record<string, string>): string | null {
-  for (const [key, url] of Object.entries(resourceUrls)) {
-    if (/\.mtl$/i.test(key) || /\.mtl$/i.test(basenameOf(key))) return url
-  }
-  return null
-}
 
 /**
  * Load a ModelSource into an Object3D off the viewer (no R3F / Canvas).
@@ -30,7 +24,10 @@ export async function loadModelSourceToObject3D(source: ModelSource): Promise<Ob
 
   if (source.format === 'glb' || source.format === 'gltf') {
     const loader = new GLTFLoader()
-    configureGltfLoader(loader, { resourceUrls: source.resourceUrls })
+    configureGltfLoader(loader, {
+      resourceUrls: source.resourceUrls,
+      ktx2Loader: getOffscreenKtx2Loader(),
+    })
     const gltf = await loader.loadAsync(source.mainUrl)
     root = gltf.scene
     if (gltf.animations.length > 0) {
@@ -64,12 +61,4 @@ export async function loadModelSourceToObject3D(source: ModelSource): Promise<Ob
 }
 
 /** Revoke blob URLs created for a ModelSource (main + sidecars). */
-export function revokeModelSourceUrls(source: ModelSource) {
-  URL.revokeObjectURL(source.mainUrl)
-  const seen = new Set<string>()
-  for (const url of Object.values(source.resourceUrls)) {
-    if (seen.has(url)) continue
-    seen.add(url)
-    URL.revokeObjectURL(url)
-  }
-}
+export const revokeModelSourceUrls = revokeModelSource

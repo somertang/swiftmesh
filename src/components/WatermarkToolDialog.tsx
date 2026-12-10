@@ -30,6 +30,7 @@ import {
   type ConvertTargetFormat,
 } from '../lib/convert'
 import { stemFromName, type ModelSource } from '../lib/modelSource'
+import { disposeObject3DResources } from '../lib/disposeObject3D'
 import {
   bakeWatermarkToAlbedo,
   DEFAULT_WATERMARK_CONFIG,
@@ -54,6 +55,7 @@ type Props = {
   onClose: () => void
   /** Active tab model (watermark only applies to this). */
   currentModel: ModelSource | null
+  allowExport?: boolean
   /** Push live preview config to ViewerScene while panel is open. */
   onPreviewConfigChange: (config: WatermarkConfig | null) => void
   onFileSavedToast: (filePath: string, skippedTextures?: number) => void
@@ -83,6 +85,7 @@ export const WatermarkToolDialog: FC<Props> = ({
   open,
   onClose,
   currentModel,
+  allowExport = true,
   onPreviewConfigChange,
   onFileSavedToast,
 }) => {
@@ -192,6 +195,15 @@ export const WatermarkToolDialog: FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
+  useEffect(() => {
+    return () => {
+      if (imageObjectUrlRef.current) {
+        URL.revokeObjectURL(imageObjectUrlRef.current)
+        imageObjectUrlRef.current = null
+      }
+    }
+  }, [])
+
   const applyImageFile = useCallback(
     (file: File) => {
       if (!isImageFile(file)) {
@@ -290,7 +302,7 @@ export const WatermarkToolDialog: FC<Props> = ({
   }
 
   const handleExport = async () => {
-    if (!window.desktop?.saveModelFile || busy) return
+    if (!window.desktop?.saveModelFile || busy || !allowExport) return
     if (!currentModel) {
       setError(t('watermark.needSource'))
       return
@@ -305,29 +317,33 @@ export const WatermarkToolDialog: FC<Props> = ({
     try {
       setStage(t('watermark.stageLoad'))
       const root = await loadModelSourceToObject3D(currentModel)
-      setStage(t('watermark.stageBake'))
-      bakeWatermarkToAlbedo(root, config)
-      setStage(t('watermark.stageExport'))
-      const exported = await exportObjectAsGltf(root, { binary: target === 'glb' })
-      setStage(t('watermark.stageSave'))
-      const defaultStem = stemFromName(currentModel.label)
-      const saved = await window.desktop.saveModelFile({
-        defaultName: `${defaultStem}-watermark.${target}`,
-        data: exported.data,
-        format: target,
-        sourcePath: currentModel.path ?? undefined,
-        dialogTitle: t('watermark.saveDialogTitle'),
-      })
-      if (!saved.ok) {
-        if (saved.reason === 'canceled') {
-          setStage(null)
+      try {
+        setStage(t('watermark.stageBake'))
+        bakeWatermarkToAlbedo(root, config)
+        setStage(t('watermark.stageExport'))
+        const exported = await exportObjectAsGltf(root, { binary: target === 'glb' })
+        setStage(t('watermark.stageSave'))
+        const defaultStem = stemFromName(currentModel.label)
+        const saved = await window.desktop.saveModelFile({
+          defaultName: `${defaultStem}-watermark.${target}`,
+          data: exported.data,
+          format: target,
+          sourcePath: currentModel.path ?? undefined,
+          dialogTitle: t('watermark.saveDialogTitle'),
+        })
+        if (!saved.ok) {
+          if (saved.reason === 'canceled') {
+            setStage(null)
+            return
+          }
+          setError(t('watermark.saveFailed', { reason: saved.reason }))
           return
         }
-        setError(t('watermark.saveFailed', { reason: saved.reason }))
-        return
+        onClose()
+        onFileSavedToast(saved.path, exported.skippedTextures)
+      } finally {
+        disposeObject3DResources(root, { geometries: true, materials: true, textures: true })
       }
-      onClose()
-      onFileSavedToast(saved.path, exported.skippedTextures)
     } catch (err) {
       setError(err instanceof Error ? err.message : t('watermark.failed'))
     } finally {
@@ -584,7 +600,12 @@ export const WatermarkToolDialog: FC<Props> = ({
             <Button type="button" disabled={busy} onClick={onClose}>
               {t('watermark.cancel')}
             </Button>
-            <LoadingButton type="submit" variant="contained" disabled={!canSubmit} loading={busy}>
+            <LoadingButton
+              type="submit"
+              variant="contained"
+              disabled={!canSubmit || !allowExport}
+              loading={busy}
+            >
               {t('watermark.submit')}
             </LoadingButton>
           </div>

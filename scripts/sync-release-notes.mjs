@@ -1,4 +1,4 @@
-import { execSync } from 'child_process'
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -54,6 +54,10 @@ if (!tagArg) usage()
 
 const version = versionFromTag(tagArg)
 const tag = tagArg.startsWith('v') ? tagArg : tagForVersion(version)
+if (!/^[A-Za-z0-9._+-]+$/.test(tag)) {
+  console.error(`Invalid tag format: ${tag}`)
+  process.exit(1)
+}
 
 if (!fs.existsSync(CHANGELOG_PATH)) {
   console.error(`CHANGELOG not found: ${CHANGELOG_PATH}`)
@@ -86,7 +90,7 @@ const notesFile = path.join(os.tmpdir(), `swiftmesh-release-${version}.md`)
 fs.writeFileSync(notesFile, notes, 'utf8')
 
 try {
-  execSync(`gh release view ${tag}`, {
+  execFileSync('gh', ['release', 'view', tag], {
     encoding: 'utf8',
     stdio: 'pipe',
   })
@@ -97,7 +101,7 @@ try {
 }
 
 try {
-  execSync(`gh release edit ${tag} --notes-file "${notesFile}"`, {
+  execFileSync('gh', ['release', 'edit', tag, '--notes-file', notesFile], {
     encoding: 'utf8',
     stdio: 'inherit',
   })

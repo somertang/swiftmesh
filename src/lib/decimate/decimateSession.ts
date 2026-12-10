@@ -153,7 +153,7 @@ export class DecimateSession {
     }
   }
 
-  async apply(ratio: number, lockBorder: boolean): Promise<DecimateStats> {
+  async apply(ratio: number, lockBorder: boolean): Promise<DecimateStats | null> {
     const gen = ++this.generation
     const stats = this.baseStats()
     stats.phase = 'applying'
@@ -182,11 +182,11 @@ export class DecimateSession {
     >()
 
     for (const [uuid, welded] of uniqueEligible) {
-      if (this.disposed || gen !== this.generation) return stats
+      if (this.disposed || gen !== this.generation) return null
       const result = await decimateWeldedGeometry(welded, { ratio, lockBorder })
       if (this.disposed || gen !== this.generation) {
         result.geometry.dispose()
-        return stats
+        return null
       }
       const previous = this.generatedByUuid.get(uuid)
       if (previous && previous !== result.geometry) previous.dispose()

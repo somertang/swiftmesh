@@ -1,5 +1,5 @@
 import { DEFAULT_CAMERA, type CameraSettings } from '../config/cameraDefaults'
-import type { LightingSettings } from '../config/lightingDefaults'
+import { DEFAULT_LIGHTING, type LightingSettings } from '../config/lightingDefaults'
 import type { ExportPhase } from '../components/ExportProgressModal'
 import type { ModelPermissions, RecordingMode } from '../desktopTypes'
 import { basenameOf, revokeModelSource, type ModelSource } from './modelSource'
@@ -53,7 +53,7 @@ export type EditorGroup = {
   activeTabId: string
 }
 
-function isAbsoluteModelPath(filePath: string): boolean {
+export function isAbsoluteModelPath(filePath: string): boolean {
   return /^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith('/') || filePath.startsWith('\\\\')
 }
 
@@ -63,7 +63,7 @@ export function canRevealModelPath(filePath: string | null | undefined): filePat
   return Boolean(raw && isAbsoluteModelPath(raw))
 }
 
-function normalizeIdentityPath(filePath: string): string {
+export function normalizeIdentityPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
@@ -96,9 +96,7 @@ export function createEmptyTab(prefs?: AppPreferences): ModelTab {
     id: crypto.randomUUID(),
     model: null,
     camera: { ...DEFAULT_CAMERA },
-    lighting: lighting
-      ? { ...lighting }
-      : { mode: 'studio', exposure: 1, envIntensity: 1 },
+    lighting: lighting ? { ...lighting } : { ...DEFAULT_LIGHTING },
     shadingMode: DEFAULT_SHADING_MODE,
     recordingMode: recording.recordingMode,
     recordingJob: null,

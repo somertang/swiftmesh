@@ -49,13 +49,25 @@ async function main() {
       path.join(vendorRoot, 'draco/gltf/draco_decoder.wasm')
     )
   } else {
-    const basisWasm = path.join(vendorRoot, 'basis/basis_transcoder.wasm')
-    try {
-      await fs.access(basisWasm)
-    } catch {
-      console.warn(
-        'Missing public/vendor/basis/basis_transcoder.wasm — KTX2 textures need it. Run: SYNC_VENDOR_FETCH=1 pnpm sync:vendor'
-      )
+    const requiredWasm = [
+      path.join(vendorRoot, 'basis/basis_transcoder.wasm'),
+      path.join(vendorRoot, 'draco/gltf/draco_decoder.wasm'),
+    ]
+    const missing = []
+    for (const file of requiredWasm) {
+      try {
+        await fs.access(file)
+      } catch {
+        missing.push(path.relative(root, file))
+      }
+    }
+    if (missing.length > 0) {
+      const msg = `Missing GLTF vendor WASM asset(s): ${missing.join(', ')}. Run: SYNC_VENDOR_FETCH=1 pnpm sync:vendor`
+      const strict = process.argv.includes('--strict') || process.env.CI === 'true'
+      if (strict) {
+        throw new Error(msg)
+      }
+      console.warn(msg)
     }
   }
 

@@ -38,6 +38,7 @@ type AxisTip = {
 }
 
 type OrientationSnapshot = {
+  revision: number
   tips: AxisTip[]
 }
 
@@ -154,20 +155,33 @@ export function NavGizmoBridge({
     }
   }, [apiRef, focusAxis, orbitByDelta, notifyCameraSettled])
 
+  const lastCamQuatRef = useRef(new Quaternion(NaN, NaN, NaN, NaN))
+
   useFrame((_, delta) => {
     if (!camera) return
 
-    _qCam.copy(camera.quaternion).invert()
-    orientationRef.current = {
-      tips: AXIS_META.map(meta => {
+    const lastQ = lastCamQuatRef.current
+    const curQ = camera.quaternion
+    const qChanged =
+      Number.isNaN(lastQ.x) ||
+      Math.abs(lastQ.x - curQ.x) > 1e-4 ||
+      Math.abs(lastQ.y - curQ.y) > 1e-4 ||
+      Math.abs(lastQ.z - curQ.z) > 1e-4 ||
+      Math.abs(lastQ.w - curQ.w) > 1e-4
+
+    if (qChanged) {
+      lastQ.copy(curQ)
+      _qCam.copy(curQ).invert()
+      const snapshot = orientationRef.current
+      for (let i = 0; i < AXIS_META.length; i += 1) {
+        const meta = AXIS_META[i]!
         _dir.copy(AXIS_DIRS[meta.id]).applyQuaternion(_qCam)
-        return {
-          id: meta.id,
-          sx: _dir.x,
-          sy: -_dir.y,
-          depth: _dir.z,
-        }
-      }),
+        const tip = snapshot.tips[i]!
+        tip.sx = _dir.x
+        tip.sy = -_dir.y
+        tip.depth = _dir.z
+      }
+      snapshot.revision += 1
     }
 
     const anim = animRef.current
@@ -231,14 +245,17 @@ export function NavGizmoCard({ apiRef, orientationRef }: NavGizmoCardProps) {
 
   useEffect(() => {
     let raf = 0
+    let lastRevision = -1
     const tipLayer = () => svgRef.current?.querySelector<SVGGElement>('.nav-gizmo-tips')
     const lineLayer = () => svgRef.current?.querySelector<SVGGElement>('.nav-gizmo-lines')
 
     const tick = () => {
       const svg = svgRef.current
       const tipsHost = tipLayer()
-      const { tips } = orientationRef.current
-      if (svg && tipsHost && tips.length) {
+      const snapshot = orientationRef.current
+      const { tips, revision } = snapshot
+      if (svg && tipsHost && tips.length && revision !== lastRevision) {
+        lastRevision = revision
         const cx = 50
         const cy = 50
         const reach = 34
@@ -430,6 +447,7 @@ export function NavGizmoCard({ apiRef, orientationRef }: NavGizmoCardProps) {
 export function createNavGizmoOrientationRef(): MutableRefObject<OrientationSnapshot> {
   return {
     current: {
+      revision: 0,
       tips: AXIS_META.map(m => ({ id: m.id, sx: 0, sy: 0, depth: 0 })),
     },
   }
