@@ -56,6 +56,7 @@ type HierarchyPanelProps = {
   /** id → ancestor chain (scene-root → … → id). Built with the hierarchy. */
   paths: Map<string, string[]> | null
   selectedId: string | null
+  allowCopy?: boolean
   onOpenChange: (open: boolean) => void
   onSelect: (id: string | null) => void
   onToggleVisible: (id: string) => void
@@ -88,6 +89,7 @@ const TreeRow = memo(function TreeRow({
   depth,
   selected,
   expanded,
+  allowCopy,
   onToggleExpand,
   onSelect,
   onToggleVisible,
@@ -96,6 +98,7 @@ const TreeRow = memo(function TreeRow({
   depth: number
   selected: boolean
   expanded: boolean
+  allowCopy: boolean
   onToggleExpand: (id: string) => void
   onSelect: (id: string | null) => void
   onToggleVisible: (id: string) => void
@@ -169,18 +172,22 @@ const TreeRow = memo(function TreeRow({
 
       {node.id !== 'scene-root' ? (
         <>
-          <IconButton
-            className={`hier-copy${nameCopied ? ' is-copied' : ''}`}
-            size="small"
-            onClick={handleCopyName}
-            title={nameCopied ? t('hierarchy.copied') : t('hierarchy.copyName')}
-            aria-label={nameCopied ? t('hierarchy.copied') : t('hierarchy.copyName')}
-          >
-            <Icon
-              icon={nameCopied ? 'material-symbols:check' : 'material-symbols:content-copy'}
-              aria-hidden
-            />
-          </IconButton>
+          {allowCopy ? (
+            <IconButton
+              className={`hier-copy${nameCopied ? ' is-copied' : ''}`}
+              size="small"
+              onClick={handleCopyName}
+              title={nameCopied ? t('hierarchy.copied') : t('hierarchy.copyName')}
+              aria-label={nameCopied ? t('hierarchy.copied') : t('hierarchy.copyName')}
+            >
+              <Icon
+                icon={nameCopied ? 'material-symbols:check' : 'material-symbols:content-copy'}
+                aria-hidden
+              />
+            </IconButton>
+          ) : (
+            <span className="hier-copy-spacer" />
+          )}
           <IconButton
             className={`hier-eye${node.visible ? '' : ' is-off'}`}
             size="small"
@@ -208,6 +215,7 @@ function VirtualTree({
   rows,
   selectedId,
   expanded,
+  allowCopy,
   onToggleExpand,
   onSelect,
   onToggleVisible,
@@ -216,6 +224,7 @@ function VirtualTree({
   rows: FlatHierarchyRow[]
   selectedId: string | null
   expanded: Set<string>
+  allowCopy: boolean
   onToggleExpand: (id: string) => void
   onSelect: (id: string | null) => void
   onToggleVisible: (id: string) => void
@@ -281,6 +290,7 @@ function VirtualTree({
                 depth={row.depth}
                 selected={selectedId === row.node.id}
                 expanded={expanded.has(row.node.id)}
+                allowCopy={allowCopy}
                 onToggleExpand={onToggleExpand}
                 onSelect={onSelect}
                 onToggleVisible={onToggleVisible}
@@ -299,6 +309,7 @@ export function HierarchyPanel({
   root,
   paths,
   selectedId,
+  allowCopy = true,
   onOpenChange,
   onSelect,
   onToggleVisible,
@@ -398,19 +409,21 @@ export function HierarchyPanel({
       <div className="hier-header">
         <span className="hier-header-title">{t('tool.hierarchy')}</span>
         <span className="hier-header-actions">
-          <IconButton
-            className={`hier-copy${treeCopied ? ' is-copied' : ''}`}
-            size="small"
-            onClick={copyTree}
-            disabled={!root || root.children.length === 0}
-            title={treeCopied ? t('hierarchy.copied') : t('hierarchy.copyTree')}
-            aria-label={treeCopied ? t('hierarchy.copied') : t('hierarchy.copyTree')}
-          >
-            <Icon
-              icon={treeCopied ? 'material-symbols:check' : 'material-symbols:content-copy'}
-              aria-hidden
-            />
-          </IconButton>
+          {allowCopy ? (
+            <IconButton
+              className={`hier-copy${treeCopied ? ' is-copied' : ''}`}
+              size="small"
+              onClick={copyTree}
+              disabled={!root || root.children.length === 0}
+              title={treeCopied ? t('hierarchy.copied') : t('hierarchy.copyTree')}
+              aria-label={treeCopied ? t('hierarchy.copied') : t('hierarchy.copyTree')}
+            >
+              <Icon
+                icon={treeCopied ? 'material-symbols:check' : 'material-symbols:content-copy'}
+                aria-hidden
+              />
+            </IconButton>
+          ) : null}
           <IconButton
             className="hier-close"
             size="small"
@@ -435,6 +448,7 @@ export function HierarchyPanel({
           rows={flatRows}
           selectedId={selectedId}
           expanded={expanded}
+          allowCopy={allowCopy}
           onToggleExpand={toggleExpand}
           onSelect={onSelect}
           onToggleVisible={onToggleVisible}

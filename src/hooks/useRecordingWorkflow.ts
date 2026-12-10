@@ -296,6 +296,7 @@ export function useRecordingWorkflow({
             quality,
             fps,
             sourcePath: tab.model?.path ?? undefined,
+            protectedSessionId: tab.model?.protectedSessionId,
             images: isImages
               ? {
                   exportSequence: rec.exportSequence,

@@ -2,7 +2,8 @@ import path from 'node:path'
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import electron from 'vite-plugin-electron/simple'
+import electron from 'vite-plugin-electron'
+import renderer from 'vite-plugin-electron-renderer'
 
 const isTest = Boolean(process.env.VITEST)
 
@@ -15,8 +16,8 @@ export default defineConfig({
     ...(isTest
       ? []
       : [
-          electron({
-            main: {
+          electron([
+            {
               entry: 'electron/main.ts',
               vite: {
                 build: {
@@ -30,8 +31,11 @@ export default defineConfig({
                 },
               },
             },
-            preload: {
-              input: 'electron/preload.ts',
+            {
+              entry: 'electron/preload.ts',
+              onstart(args) {
+                args.reload()
+              },
               vite: {
                 build: {
                   outDir: 'dist-electron',
@@ -45,8 +49,25 @@ export default defineConfig({
                 },
               },
             },
-            renderer: {},
-          }),
+            {
+              entry: 'electron/parserPreload.ts',
+              onstart(args) {
+                args.reload()
+              },
+              vite: {
+                build: {
+                  outDir: 'dist-electron',
+                  rollupOptions: {
+                    output: {
+                      format: 'cjs',
+                      entryFileNames: 'parserPreload.cjs',
+                    },
+                  },
+                },
+              },
+            },
+          ]),
+          renderer(),
         ]),
   ],
   resolve: {
@@ -59,6 +80,12 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    rollupOptions: {
+      input: {
+        index: path.resolve(__dirname, 'index.html'),
+        parser: path.resolve(__dirname, 'parser.html'),
+      },
+    },
   },
   test: {
     environment: 'node',

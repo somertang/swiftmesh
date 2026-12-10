@@ -21,7 +21,8 @@ import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.j
 import { configureFbxLoader } from '../../lib/configureFbxLoader'
 import { configureGltfLoader, getKtx2Loader } from '../../lib/configureGltfLoader'
 import { convertNonPbrMaterialsToPbr } from '../../lib/convertToPbrMaterials'
-import { disposeDisplayRootClone } from '../../lib/disposeObject3D'
+import { disposeDisplayRootClone, disposeObject3DResources } from '../../lib/disposeObject3D'
+import { deserializeRenderPayload, type RenderPayload } from '../../lib/smsh/renderPayload'
 import { isMeshObject } from '../../lib/isMeshObject'
 import { limitObjectTextures } from '../../lib/limitObjectTextures'
 import { computeUnitScaleFactor, measureObjectSize } from '../../lib/modelDisplayScale'
@@ -277,6 +278,39 @@ function LoadedFbxModel({
   return <primitive object={displayRoot} />
 }
 
+function LoadedProtectedPayloadModel({
+  renderPayload,
+  maxTextureSize,
+  autoNormalizeUnits,
+  importAssumeZUp,
+  onReady,
+  onRootChange,
+}: {
+  renderPayload: RenderPayload
+  maxTextureSize: number
+  autoNormalizeUnits: boolean
+  importAssumeZUp: boolean
+  onReady: () => void
+  onRootChange: (roots: ModelRoots | null) => void
+}) {
+  const rebuilt = useMemo(() => deserializeRenderPayload(renderPayload), [renderPayload])
+  useEffect(() => {
+    return () => {
+      disposeObject3DResources(rebuilt.scene)
+    }
+  }, [rebuilt])
+  const displayRoot = usePublishModelRoots(
+    rebuilt.scene,
+    rebuilt.animations,
+    onReady,
+    onRootChange,
+    maxTextureSize,
+    autoNormalizeUnits,
+    importAssumeZUp
+  )
+  return <primitive object={displayRoot} />
+}
+
 export function LoadedModel({
   model,
   maxTextureSize,
@@ -292,6 +326,19 @@ export function LoadedModel({
   onReady: () => void
   onRootChange: (roots: ModelRoots | null) => void
 }) {
+  if (model.renderPayload) {
+    return (
+      <LoadedProtectedPayloadModel
+        renderPayload={model.renderPayload}
+        maxTextureSize={maxTextureSize}
+        autoNormalizeUnits={autoNormalizeUnits}
+        importAssumeZUp={importAssumeZUp}
+        onReady={onReady}
+        onRootChange={onRootChange}
+      />
+    )
+  }
+
   if (model.format === 'obj') {
     const mtlUrl = findMtlBlobUrl(model.resourceUrls)
     if (mtlUrl) {
