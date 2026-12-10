@@ -2,13 +2,11 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from 'react'
 import {
-  isPreviewTheme,
   readStoredPreviewTheme,
   writeStoredPreviewTheme,
   type PreviewTheme,
@@ -29,19 +27,6 @@ export function PreviewThemeProvider({ children }: { children: ReactNode }) {
   const setPreviewTheme = useCallback((next: PreviewTheme) => {
     setPreviewThemeState(next)
     writeStoredPreviewTheme(next)
-  }, [])
-
-  useEffect(() => {
-    void window.desktop?.setPreviewTheme?.(previewTheme)
-  }, [previewTheme])
-
-  useEffect(() => {
-    if (!window.desktop?.onPreviewThemeChanged) return
-    return window.desktop.onPreviewThemeChanged(next => {
-      if (!isPreviewTheme(next)) return
-      setPreviewThemeState(next)
-      writeStoredPreviewTheme(next)
-    })
   }, [])
 
   const value = useMemo(

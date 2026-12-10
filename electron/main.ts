@@ -2,61 +2,11 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'ele
 import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
-import crypto from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import {
-  asAllowedDefaultAppExt,
-  asAbsolutePath,
-  asBinary,
-  asBoundedText,
-  asDefaultName,
-  asOptionalAbsolutePath,
-  asRecordingImagesOptions,
-  asWatchedPaths,
-  isExecutableLikePath,
-  isHttpUrl,
-  isRecordingExportFormat,
-  isRecordingQuality,
-  isRecordingSessionFormat,
-  isSafeOpenFileExtension,
-  isUrlWithinAppBase,
-  isValidFps,
-  isValidFrameCount,
-  isValidFrameIndex,
-  isWindowMenuAction,
-  MAX_CLIPBOARD_TEXT_LENGTH,
-  MAX_FRAME_BYTES,
-  MAX_MODEL_EXPORT_BYTES,
-  MAX_RECORDING_BLOB_BYTES,
-  MAX_RECORDING_FRAMES,
-  MAX_RECORDING_SESSIONS,
-} from './ipcValidation'
-import {
-  convertWebmToMp4,
-  encodePngFramesToMp4,
-  encodePngFramesToWebm,
-  verifyEncodedVideo,
-} from './ffmpeg'
-import { finishImagesExport } from './recordingImages'
-import { needsExportMask } from '../src/lib/recordingPresets'
-import type {
-  AppendRecordingFramePayload,
-  FinishRecordingSessionPayload,
-  OpenModelResult,
-  RecordingExportFormat,
-  RecordingImagesOptions,
-  RecordingQuality,
-  RecordingSessionFormat,
-  SaveRecordingPayload,
-  StartRecordingSessionPayload,
-  WindowMenuAction,
-} from '../src/desktopTypes'
+import type { OpenModelResult, WindowMenuAction } from '../src/desktopTypes'
 import { isModelFileName } from '../src/lib/modelSource'
-import {
-  normalizePermissions,
-  type ModelPermissions,
-} from '../src/lib/smsh/permissions'
+import { normalizePermissions, type ModelPermissions } from '../src/lib/smsh/permissions'
 import {
   authorizeProtectedAction,
   clearModelWatchers,
@@ -67,15 +17,7 @@ import {
   unlockModelFile,
 } from './modelFiles'
 import { destroyParserWindow } from './smshParserWindow'
-import {
-  isLocale,
-  translate,
-  type Locale,
-  type MessageKey,
-} from '../src/i18n/messages'
-import {
-  isPreviewTheme,
-} from '../src/lib/previewTheme'
+import { isLocale, translate, type Locale, type MessageKey } from '../src/i18n/messages'
 import {
   addRecentPath,
   clearRecentPaths,
@@ -94,8 +36,39 @@ import {
   setAutoUpdateEnabled,
 } from './updater'
 import { buildDarwinApplicationMenu } from './appMenu'
+import { IPC_EVENT, IPC_INVOKE, type IpcEventChannel } from './ipcChannels'
+import {
+  asAllowedDefaultAppExt,
+  asAbsolutePath,
+  asBinary,
+  asBoundedText,
+  asDefaultName,
+  asOptionalAbsolutePath,
+  asWatchedPaths,
+  isExecutableLikePath,
+  isHttpUrl,
+  isSafeOpenFileExtension,
+  isUrlWithinAppBase,
+  isWindowMenuAction,
+  MAX_CLIPBOARD_TEXT_LENGTH,
+  MAX_MODEL_EXPORT_BYTES,
+} from './ipcValidation'
+import {
+  cleanupAllRecordingSessions,
+  registerRecordingIpcHandlers,
+} from './recordingIpc'
+import {
+  collectModelPathsFromArgv,
+  enqueueShellModelPaths,
+  takePendingShellModelPaths,
+} from './shellOpenPaths'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+const TITLEBAR_OVERLAY_HEIGHT = 44
+/** macOS traffic lights at trafficLightPosition.x=14 + button cluster + gap. */
+const TRAFFIC_LIGHT_CONTROLS_INSET = 80
+const USER_GUIDE_URL = 'https://somertang.github.io/swiftmesh/help/'
 
 let mainWindow: BrowserWindow | null = null
 let appLocale: Locale = 'en'
@@ -118,184 +91,6 @@ function t(key: MessageKey, vars?: Record<string, string | number>) {
   return translate(appLocale, key, vars)
 }
 
-type RecordingSession = {
-  senderId: number
-  tempDir: string
-  framesDir: string
-  /** Grayscale mask PNGs (JPEG + no background). */
-  masksDir?: string
-  defaultName: string
-  format: RecordingSessionFormat
-  quality: RecordingQuality
-  fps: number
-  images?: RecordingImagesOptions
-  receivedFrames: number
-}
-
-const recordingSessions = new Map<string, RecordingSession>()
-
-async function abortRecordingSessionById(sessionId: string): Promise<void> {
-  const session = recordingSessions.get(sessionId)
-  if (!session) return
-  recordingSessions.delete(sessionId)
-  await fs.rm(session.tempDir, { recursive: true, force: true }).catch(() => undefined)
-}
-
-function cleanupAllRecordingSessions(): void {
-  for (const sessionId of [...recordingSessions.keys()]) {
-    void abortRecordingSessionById(sessionId)
-  }
-}
-
-function stripVideoExtension(name: string) {
-  return name.replace(/\.(webm|mp4)$/i, '')
-}
-
-function sanitizeRecordingStem(name: string) {
-  const cleaned = name
-    .replace(/[<>:"/\\|?*\p{Cc}]/gu, '_')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return cleaned || 'turntable'
-}
-
-function buildRecordingStem(defaultName: string) {
-  return sanitizeRecordingStem(stripVideoExtension(defaultName) || 'turntable')
-}
-
-async function isWritableDirectory(dir: string) {
-  try {
-    const st = await fs.stat(dir)
-    if (!st.isDirectory()) return false
-    await fs.access(dir, fsConstants.W_OK)
-    return true
-  } catch {
-    return false
-  }
-}
-
-async function allocateUniqueFilePath(dir: string, stem: string, ext: string) {
-  let candidate = path.join(dir, `${stem}.${ext}`)
-  let suffix = 1
-  for (;;) {
-    try {
-      await fs.access(candidate)
-      candidate = path.join(dir, `${stem}_${suffix}.${ext}`)
-      suffix += 1
-    } catch {
-      return candidate
-    }
-  }
-}
-
-async function allocateUniqueStem(dir: string, stem: string): Promise<string> {
-  let candidate = stem
-  let suffix = 1
-  for (;;) {
-    const framesDir = path.join(dir, `${candidate}_frames`)
-    const framesZip = path.join(dir, `${candidate}_frames.zip`)
-    const atlasProbe = path.join(dir, `${candidate}_atlas_01.png`)
-    const atlasProbeJpg = path.join(dir, `${candidate}_atlas_01.jpg`)
-    const atlasProbeWebp = path.join(dir, `${candidate}_atlas_01.webp`)
-    const atlasMaskProbe = path.join(dir, `${candidate}_atlas_01_mask.png`)
-    try {
-      await Promise.any([
-        fs.access(framesDir),
-        fs.access(framesZip),
-        fs.access(atlasProbe),
-        fs.access(atlasProbeJpg),
-        fs.access(atlasProbeWebp),
-        fs.access(atlasMaskProbe),
-      ])
-      candidate = `${stem}_${suffix}`
-      suffix += 1
-    } catch {
-      return candidate
-    }
-  }
-}
-
-async function resolveExplicitOutputDir(
-  win: BrowserWindow,
-  rawOutputDir: string | undefined
-): Promise<{ dir: string; valid: boolean }> {
-  const outputDir = typeof rawOutputDir === 'string' ? rawOutputDir.trim() : ''
-  if (!outputDir) return { dir: '', valid: false }
-  if (await isWritableDirectory(outputDir)) {
-    return { dir: outputDir, valid: true }
-  }
-  await dialog.showMessageBox(win, {
-    type: 'warning',
-    title: t('record.outputDir.invalidTitle'),
-    message: t('record.outputDir.invalidMessage'),
-    detail: outputDir,
-    buttons: [t('common.ok')],
-    defaultId: 0,
-  })
-  return { dir: outputDir, valid: false }
-}
-
-/**
- * Resolve save path: silent write into outputDir when valid; otherwise Save As.
- * Uses the sanitized defaultName stem; allocateUniqueFilePath adds _1/_2 on collision.
- */
-async function resolveRecordingSavePath(options: {
-  defaultName: string
-  format: RecordingExportFormat
-  outputDir?: string
-}): Promise<string | null> {
-  if (!mainWindow) return null
-
-  const stem = buildRecordingStem(options.defaultName)
-  const defaultExt = options.format === 'webm' ? 'webm' : 'mp4'
-  const filters =
-    options.format === 'webm'
-      ? [{ name: 'WebM Video', extensions: ['webm'] }]
-      : options.format === 'mp4'
-        ? [{ name: 'MP4 Video', extensions: ['mp4'] }]
-        : [{ name: 'MP4 + WebM', extensions: ['mp4'] }]
-
-  const { dir: outputDir, valid } = await resolveExplicitOutputDir(mainWindow, options.outputDir)
-  if (valid) {
-    return allocateUniqueFilePath(outputDir, stem, defaultExt)
-  }
-
-  const result = await dialog.showSaveDialog(mainWindow, {
-    title: t('record.saveDialogTitle'),
-    defaultPath: outputDir ? path.join(outputDir, `${stem}.${defaultExt}`) : `${stem}.${defaultExt}`,
-    filters,
-  })
-  if (result.canceled || !result.filePath) return null
-  return result.filePath
-}
-
-async function resolveImagesOutputBase(options: {
-  defaultName: string
-  outputDir?: string
-}): Promise<{ dir: string; stem: string } | null> {
-  if (!mainWindow) return null
-
-  const baseStem = buildRecordingStem(options.defaultName)
-  const { dir: outputDir, valid } = await resolveExplicitOutputDir(mainWindow, options.outputDir)
-  if (valid) {
-    const stem = await allocateUniqueStem(outputDir, baseStem)
-    return { dir: outputDir, stem }
-  }
-
-  const result = await dialog.showSaveDialog(mainWindow, {
-    title: t('record.saveDialogTitle'),
-    defaultPath: outputDir ? path.join(outputDir, baseStem) : baseStem,
-    filters: [{ name: 'Images export', extensions: ['*'] }],
-  })
-  if (result.canceled || !result.filePath) return null
-
-  const chosen = result.filePath
-  const dir = path.dirname(chosen)
-  const rawStem = sanitizeRecordingStem(path.basename(chosen).replace(/\.[^.]+$/, '') || baseStem)
-  const stem = await allocateUniqueStem(dir, rawStem || baseStem)
-  return { dir, stem }
-}
-
 async function readModelFileAndRemember(filePath: string): Promise<OpenModelResult> {
   const model = await readModelFile(filePath)
   await addRecentPath(filePath)
@@ -307,7 +102,7 @@ async function openRecentModel(filePath: string) {
   if (!mainWindow) return
   try {
     const file = await readModelFileAndRemember(filePath)
-    mainWindow.webContents.send('desktop:model-opened', file)
+    mainWindow.webContents.send(IPC_EVENT.modelOpened, file)
   } catch (error) {
     await removeRecentPath(filePath)
     notifyRecentPathsChanged()
@@ -316,57 +111,11 @@ async function openRecentModel(filePath: string) {
   }
 }
 
-/** Paths from OS "Open with" / shell; claimed by the renderer after it is ready. */
-let pendingShellModelPaths: string[] = []
-/** Once claimed, keep returning the same list (React StrictMode remounts safely). */
-let claimedShellModelPaths: string[] | null = null
-
-function collectModelPathsFromArgv(argv: string[]): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  const execKey = path.resolve(process.execPath).toLowerCase()
-  for (const raw of argv) {
-    if (!raw || raw.startsWith('-')) continue
-    let trimmed = raw.replace(/^"(.+)"$/, '$1')
-    if (trimmed === '.' || /electron(\.exe)?$/i.test(trimmed)) continue
-    if (/^file:/i.test(trimmed)) {
-      try {
-        trimmed = fileURLToPath(trimmed)
-      } catch {
-        continue
-      }
-    }
-    if (!isModelFileName(trimmed)) continue
-    const resolved = path.resolve(trimmed)
-    const key = resolved.toLowerCase()
-    if (key === execKey || seen.has(key)) continue
-    seen.add(key)
-    out.push(resolved)
-  }
-  return out
-}
-
 function focusMainWindow() {
   if (!mainWindow) return
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
-}
-
-function enqueueShellModelPaths(filePaths: string[]) {
-  for (const filePath of filePaths) {
-    const key = filePath.toLowerCase()
-    if (pendingShellModelPaths.some(p => p.toLowerCase() === key)) continue
-    if (claimedShellModelPaths?.some(p => p.toLowerCase() === key)) continue
-    pendingShellModelPaths.push(filePath)
-  }
-}
-
-function takePendingShellModelPaths(): string[] {
-  if (claimedShellModelPaths) return [...claimedShellModelPaths]
-  claimedShellModelPaths = pendingShellModelPaths
-  pendingShellModelPaths = []
-  return [...claimedShellModelPaths]
 }
 
 /** Open paths in an already-running window (second-instance / menu). */
@@ -382,25 +131,21 @@ function applyAppLocale(locale: Locale) {
   void rebuildApplicationMenu()
 }
 
-const TITLEBAR_OVERLAY_HEIGHT = 44
-/** macOS traffic lights at trafficLightPosition.x=14 + button cluster + gap. */
-const TRAFFIC_LIGHT_CONTROLS_INSET = 80
-
 function notifyRecentPathsChanged() {
   void loadRecentPaths().then(paths => {
-    mainWindow?.webContents.send('desktop:recent-paths-changed', paths)
+    mainWindow?.webContents.send(IPC_EVENT.recentPathsChanged, paths)
     void rebuildApplicationMenu(paths)
   })
 }
 
-function sendToRenderer(channel: string) {
+function sendToRenderer(channel: IpcEventChannel) {
   mainWindow?.webContents.send(channel)
 }
 
 async function openModelFromMenu() {
   const file = await openModelDialog()
   if (!file || !mainWindow) return
-  mainWindow.webContents.send('desktop:model-opened', file)
+  mainWindow.webContents.send(IPC_EVENT.modelOpened, file)
 }
 
 /** macOS: system menu bar. Windows/Linux: null (in-window title bar menus). */
@@ -424,11 +169,11 @@ async function rebuildApplicationMenu(recentPaths?: string[]) {
     onClearRecent: () => {
       void clearRecentPaths().then(() => notifyRecentPathsChanged())
     },
-    onOpenPreferences: () => sendToRenderer('desktop:open-preferences'),
-    onEncryptModel: () => sendToRenderer('desktop:encrypt-model-request'),
-    onConvertFormat: () => sendToRenderer('desktop:convert-format-request'),
-    onAddWatermark: () => sendToRenderer('desktop:add-watermark-request'),
-    onToggleStatusBar: () => sendToRenderer('desktop:toggle-status-bar'),
+    onOpenPreferences: () => sendToRenderer(IPC_EVENT.openPreferences),
+    onEncryptModel: () => sendToRenderer(IPC_EVENT.encryptModelRequest),
+    onConvertFormat: () => sendToRenderer(IPC_EVENT.convertFormatRequest),
+    onAddWatermark: () => sendToRenderer(IPC_EVENT.addWatermarkRequest),
+    onToggleStatusBar: () => sendToRenderer(IPC_EVENT.toggleStatusBar),
     onReload: () => {
       void runWindowMenuAction('reload')
     },
@@ -548,8 +293,6 @@ function resolveAppIconPath() {
     : path.join(__dirname, '../src/assets/logo.png')
 }
 
-const USER_GUIDE_URL = 'https://somertang.github.io/swiftmesh/help/'
-
 async function openUserGuide() {
   try {
     await shell.openExternal(USER_GUIDE_URL)
@@ -557,10 +300,7 @@ async function openUserGuide() {
     await dialog.showMessageBox({
       type: 'warning',
       title: t('help.openFailedTitle'),
-      message:
-        error instanceof Error
-          ? error.message
-          : t('help.openFailedMessage'),
+      message: error instanceof Error ? error.message : t('help.openFailedMessage'),
       buttons: [t('common.close')],
       defaultId: 0,
       noLink: true,
@@ -734,8 +474,6 @@ function createWindow() {
     }
   })
 
-  // Only use Vite dev server while unpackaged. Never trust env in installed builds
-  // (a leftover VITE_DEV_SERVER_URL would open DevTools and load a dead localhost page).
   const isDev = !app.isPackaged
   const devUrl = isDev ? process.env.VITE_DEV_SERVER_URL : undefined
 
@@ -769,40 +507,6 @@ function createWindow() {
   })
 }
 
-async function saveRecordingFiles(
-  webmData: ArrayBuffer,
-  format: RecordingExportFormat,
-  quality: RecordingQuality,
-  chosenPath: string
-): Promise<string[]> {
-  const stemPath = stripVideoExtension(chosenPath)
-  const webmPath = `${stemPath}.webm`
-  const mp4Path = `${stemPath}.mp4`
-  const written: string[] = []
-  const tempDir = await fs.mkdtemp(path.join(await resolveTempRoot(), 'swiftmesh-rec-'))
-  const tempWebm = path.join(tempDir, 'recording.webm')
-
-  try {
-    await fs.writeFile(tempWebm, Buffer.from(webmData))
-
-    if (format === 'webm' || format === 'both') {
-      await fs.copyFile(tempWebm, webmPath)
-      await verifyEncodedVideo(webmPath, 16 * 1024)
-      written.push(webmPath)
-    }
-
-    if (format === 'mp4' || format === 'both') {
-      await convertWebmToMp4(tempWebm, mp4Path, quality)
-      await verifyEncodedVideo(mp4Path, 24 * 1024)
-      written.push(mp4Path)
-    }
-  } finally {
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
-  }
-
-  return written
-}
-
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
   app.quit()
@@ -811,7 +515,6 @@ if (!gotSingleInstanceLock) {
     focusMainWindow()
     const paths = collectModelPathsFromArgv(argv)
     if (paths.length === 0) return
-    // Renderer is already listening when a second instance arrives.
     void openModelsInRunningWindow(paths)
   })
 
@@ -845,12 +548,18 @@ app.on('will-quit', () => {
   destroyParserWindow()
 })
 
-handleMainIpc('desktop:open-model', async () => openModelDialog())
-handleMainIpc('desktop:open-glb', async () => openModelDialog())
-handleMainIpc('desktop:take-pending-open-paths', async () => takePendingShellModelPaths())
+registerRecordingIpcHandlers({
+  getMainWindow: () => mainWindow,
+  resolveTempRoot,
+  t,
+  handleMainIpc,
+})
+
+handleMainIpc(IPC_INVOKE.openModel, async () => openModelDialog())
+handleMainIpc(IPC_INVOKE.takePendingOpenPaths, async () => takePendingShellModelPaths())
 
 handleMainIpc(
-  'desktop:unlock-model',
+  IPC_INVOKE.unlockModel,
   async (_event, payload: { path?: string; password?: string }) => {
     const filePath = asAbsolutePath(payload?.path)
     const password = asBoundedText(payload?.password, 1024)
@@ -865,7 +574,7 @@ handleMainIpc(
 )
 
 handleMainIpc(
-  'desktop:encrypt-model',
+  IPC_INVOKE.encryptModel,
   async (
     _event,
     payload: { sourcePath?: string; password?: string; permissions?: ModelPermissions }
@@ -886,7 +595,7 @@ handleMainIpc(
   }
 )
 
-handleMainIpc('desktop:set-content-protection', async (_event, enabled: unknown) => {
+handleMainIpc(IPC_INVOKE.setContentProtection, async (_event, enabled: unknown) => {
   const on = smshSessions.shouldEnforceContentProtection() ? true : Boolean(enabled)
   try {
     mainWindow?.setContentProtection(on)
@@ -895,377 +604,20 @@ handleMainIpc('desktop:set-content-protection', async (_event, enabled: unknown)
   }
 })
 
-handleMainIpc('desktop:release-protected-session', async (_event, sessionId: string) => {
+handleMainIpc(IPC_INVOKE.releaseProtectedSession, async (_event, sessionId: string) => {
   if (typeof sessionId !== 'string' || !sessionId.trim()) return
   smshSessions.closeSession(sessionId.trim())
   syncProtectedWindowGuards()
 })
 
-handleMainIpc('desktop:write-clipboard-text', async (_event, text: string) => {
+handleMainIpc(IPC_INVOKE.writeClipboardText, async (_event, text: string) => {
   const safeText = asBoundedText(text, MAX_CLIPBOARD_TEXT_LENGTH)
   if (safeText === null) return
   clipboard.writeText(safeText)
 })
 
 handleMainIpc(
-  'desktop:start-recording-session',
-  async (event, payload: StartRecordingSessionPayload) => {
-    if (!mainWindow) return { ok: false as const, reason: 'No window' }
-    if (!payload || typeof payload !== 'object') {
-      return { ok: false as const, reason: 'Invalid recording payload.' }
-    }
-    if (recordingSessions.size >= MAX_RECORDING_SESSIONS) {
-      return { ok: false as const, reason: 'Too many active recording sessions.' }
-    }
-    if (!isRecordingSessionFormat(payload.format)) {
-      return { ok: false as const, reason: 'Invalid recording format.' }
-    }
-    if (!isRecordingQuality(payload.quality)) {
-      return { ok: false as const, reason: 'Invalid recording quality.' }
-    }
-    if (!isValidFps(payload.fps)) {
-      return { ok: false as const, reason: 'Invalid recording FPS.' }
-    }
-    const sourcePath = asOptionalAbsolutePath(payload.sourcePath)
-    if (sourcePath === null) {
-      return { ok: false as const, reason: 'Invalid source path.' }
-    }
-    const defaultName = asDefaultName(payload.defaultName, 'turntable')
-
-    let validatedImages: RecordingImagesOptions | undefined
-    if (payload.format === 'images') {
-      const denied = authorizeProtectedAction(
-        payload.protectedSessionId,
-        p => p.allowRecordImages
-      )
-      if (denied) return { ok: false as const, reason: denied }
-
-      const images = asRecordingImagesOptions(payload.images)
-      if (!images) {
-        return { ok: false as const, reason: 'Invalid images export options.' }
-      }
-      validatedImages = images
-    } else {
-      const denied = authorizeProtectedAction(
-        payload.protectedSessionId,
-        p => p.allowRecordVideo
-      )
-      if (denied) return { ok: false as const, reason: denied }
-    }
-
-    const sessionId = crypto.randomUUID()
-    const tempDir = await fs.mkdtemp(path.join(await resolveTempRoot(), 'swiftmesh-frames-'))
-    const framesDir = path.join(tempDir, 'frames')
-    await fs.mkdir(framesDir, { recursive: true })
-
-    const wantsMask =
-      payload.format === 'images' &&
-      validatedImages != null &&
-      needsExportMask({
-        imageFormat: validatedImages.imageFormat,
-        exportBackground: validatedImages.exportBackground,
-        jpegNoBgMode: validatedImages.jpegNoBgMode,
-      })
-    const masksDir = wantsMask ? path.join(tempDir, 'masks') : undefined
-    if (masksDir) {
-      await fs.mkdir(masksDir, { recursive: true })
-    }
-
-    recordingSessions.set(sessionId, {
-      senderId: event.sender.id,
-      tempDir,
-      framesDir,
-      masksDir,
-      defaultName,
-      format: payload.format,
-      quality: payload.quality,
-      fps: payload.fps,
-      images: validatedImages,
-      receivedFrames: 0,
-    })
-
-    return { ok: true as const, sessionId }
-  }
-)
-
-handleMainIpc(
-  'desktop:append-recording-frame',
-  async (event, payload: AppendRecordingFramePayload) => {
-    if (!payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string') {
-      throw new Error('Invalid frame payload')
-    }
-    const session = recordingSessions.get(payload.sessionId)
-    if (!session || session.senderId !== event.sender.id) {
-      throw new Error('Unknown recording session')
-    }
-    if (!isValidFrameIndex(payload.index)) {
-      throw new Error(`Invalid frame index: ${String(payload.index)}`)
-    }
-    if (session.receivedFrames >= MAX_RECORDING_FRAMES) {
-      throw new Error('Recording frame limit exceeded')
-    }
-    const frameBytes = asBinary(payload.data, MAX_FRAME_BYTES)
-    if (!frameBytes) {
-      throw new Error('Invalid frame data')
-    }
-
-    const indexStr = String(payload.index).padStart(6, '0')
-    const framePath = path.join(session.framesDir, `frame_${indexStr}.png`)
-    await fs.writeFile(framePath, frameBytes)
-    if (payload.maskData !== undefined && session.masksDir) {
-      const maskBytes = asBinary(payload.maskData, MAX_FRAME_BYTES)
-      if (!maskBytes) {
-        throw new Error('Invalid mask frame data')
-      }
-      const maskPath = path.join(session.masksDir, `frame_${indexStr}_mask.png`)
-      await fs.writeFile(maskPath, maskBytes)
-    }
-    session.receivedFrames += 1
-  }
-)
-
-handleMainIpc(
-  'desktop:abort-recording-session',
-  async (event, sessionId: string) => {
-    if (typeof sessionId !== 'string' || !sessionId) return
-    const session = recordingSessions.get(sessionId)
-    if (!session || session.senderId !== event.sender.id) return
-    await abortRecordingSessionById(sessionId)
-  }
-)
-
-handleMainIpc(
-  'desktop:finish-recording-session',
-  async (event, payload: FinishRecordingSessionPayload) => {
-    if (!mainWindow) return { ok: false as const, reason: 'No window' }
-    if (!payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string') {
-      return { ok: false as const, reason: 'Invalid finish payload.' }
-    }
-
-    const session = recordingSessions.get(payload.sessionId)
-    if (!session || session.senderId !== event.sender.id) {
-      return { ok: false as const, reason: 'Unknown recording session' }
-    }
-
-    try {
-      const { tempDir, framesDir, defaultName, format, quality, fps, images } = session
-      const outputFps = typeof payload.fps === 'number' && payload.fps > 0 ? payload.fps : fps
-      if (!isValidFps(outputFps)) {
-        return { ok: false as const, reason: 'Invalid recording FPS.' }
-      }
-      if (!isValidFrameCount(payload.frameCount)) {
-        return { ok: false as const, reason: 'No frames captured; recording failed.' }
-      }
-      const outputDir = asOptionalAbsolutePath(payload.outputDir)
-      if (outputDir === null) {
-        return { ok: false as const, reason: 'Invalid output directory.' }
-      }
-
-      const sendProgress = (stage: string, percent: number) => {
-        mainWindow?.webContents.send('export-progress', { stage, percent })
-      }
-
-      if (format === 'images') {
-        if (!images) {
-          return { ok: false as const, reason: 'Missing images export options.' }
-        }
-        const base = await resolveImagesOutputBase({
-          defaultName,
-          outputDir: outputDir || undefined,
-        })
-        if (!base) {
-          return { ok: false as const, reason: 'canceled' }
-        }
-
-        const result = await finishImagesExport({
-          framesDir,
-          masksDir: session.masksDir,
-          frameCount: payload.frameCount,
-          outputDir: base.dir,
-          stem: base.stem,
-          images,
-          onProgress: sendProgress,
-        })
-        return { ok: true as const, path: result.primaryPath, paths: result.paths }
-      }
-
-      const mp4Temp = path.join(tempDir, 'out.mp4')
-      const webmTemp = path.join(tempDir, 'out.webm')
-
-      // Encode after all frames are written; then we prompt Save As (UX: "export first").
-      const encodeBoth = format === 'both'
-      if (format === 'mp4' || encodeBoth) {
-        sendProgress('Encoding MP4…', 0)
-        await encodePngFramesToMp4({
-          framesDir,
-          fps: outputFps,
-          frameCount: payload.frameCount,
-          quality,
-          outputPath: mp4Temp,
-          onProgress: pct => sendProgress('Encoding MP4…', encodeBoth ? Math.round(pct / 2) : pct),
-        })
-        await verifyEncodedVideo(mp4Temp, 24 * 1024)
-      }
-      if (format === 'webm' || encodeBoth) {
-        sendProgress('Encoding WebM…', encodeBoth ? 50 : 0)
-        await encodePngFramesToWebm({
-          framesDir,
-          fps: outputFps,
-          frameCount: payload.frameCount,
-          quality,
-          outputPath: webmTemp,
-          onProgress: pct => sendProgress('Encoding WebM…', encodeBoth ? 50 + Math.round(pct / 2) : pct),
-        })
-        await verifyEncodedVideo(webmTemp, 16 * 1024)
-      }
-      sendProgress('Done', 100)
-
-      const chosenPath = await resolveRecordingSavePath({
-        defaultName,
-        format,
-        outputDir: outputDir || undefined,
-      })
-      if (!chosenPath) {
-        return { ok: false as const, reason: 'canceled' }
-      }
-
-      if (format === 'mp4') {
-        await fs.copyFile(mp4Temp, chosenPath)
-        return { ok: true as const, path: chosenPath, paths: [chosenPath] }
-      }
-
-      if (format === 'webm') {
-        await fs.copyFile(webmTemp, chosenPath)
-        return { ok: true as const, path: chosenPath, paths: [chosenPath] }
-      }
-
-      // both
-      const outStem = stripVideoExtension(chosenPath)
-      const outMp4 = `${outStem}.mp4`
-      const outWebm = `${outStem}.webm`
-      await fs.copyFile(mp4Temp, outMp4)
-      await fs.copyFile(webmTemp, outWebm)
-      return { ok: true as const, path: outMp4, paths: [outMp4, outWebm] }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      return { ok: false as const, reason }
-    } finally {
-      recordingSessions.delete(payload.sessionId)
-      await fs.rm(session.tempDir, { recursive: true, force: true }).catch(() => undefined)
-    }
-  }
-)
-
-handleMainIpc(
-  'desktop:save-recording',
-  async (_event, payload: SaveRecordingPayload) => {
-    if (!mainWindow) return { ok: false as const, reason: 'No window' }
-    if (!payload || typeof payload !== 'object') {
-      return { ok: false as const, reason: 'Invalid recording payload.' }
-    }
-    if (!isRecordingExportFormat(payload.format)) {
-      return { ok: false as const, reason: 'Invalid recording format.' }
-    }
-    if (!isRecordingQuality(payload.quality)) {
-      return { ok: false as const, reason: 'Invalid recording quality.' }
-    }
-    const sourcePath = asOptionalAbsolutePath(payload.sourcePath)
-    if (sourcePath === null) {
-      return { ok: false as const, reason: 'Invalid source path.' }
-    }
-    const outputDir = asOptionalAbsolutePath(payload.outputDir)
-    if (outputDir === null) {
-      return { ok: false as const, reason: 'Invalid output directory.' }
-    }
-    const rawBytes = asBinary(payload.data, MAX_RECORDING_BLOB_BYTES)
-    if (!rawBytes) {
-      return { ok: false as const, reason: 'Invalid recording data.' }
-    }
-    const denied = authorizeProtectedAction(
-      payload.protectedSessionId,
-      p => p.allowRecordVideo
-    )
-    if (denied) return { ok: false as const, reason: denied }
-
-    const format = payload.format
-    const chosenPath = await resolveRecordingSavePath({
-      defaultName: asDefaultName(payload.defaultName, 'turntable'),
-      format,
-      outputDir: outputDir || undefined,
-    })
-    if (!chosenPath) {
-      return { ok: false as const, reason: 'canceled' }
-    }
-
-    try {
-      const arrayBuf = rawBytes.buffer.slice(
-        rawBytes.byteOffset,
-        rawBytes.byteOffset + rawBytes.byteLength
-      ) as ArrayBuffer
-      const paths = await saveRecordingFiles(arrayBuf, format, payload.quality, chosenPath)
-      const primary = paths.find(p => p.endsWith('.mp4')) ?? paths[0]!
-      return { ok: true as const, path: primary, paths }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      return { ok: false as const, reason }
-    }
-  }
-)
-
-handleMainIpc(
-  'desktop:pick-images-output-base',
-  async (_event, payload: { defaultName?: string; outputDir?: string }) => {
-    const defaultName = asDefaultName(payload?.defaultName, 'export')
-    const outputDir = asOptionalAbsolutePath(payload?.outputDir)
-    if (outputDir === null) return null
-    return resolveImagesOutputBase({ defaultName, outputDir })
-  }
-)
-
-handleMainIpc('desktop:choose-recording-output-dir', async () => {
-  if (!mainWindow) return null
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: t('record.outputDir.chooseTitle'),
-    properties: ['openDirectory', 'createDirectory'],
-  })
-  if (result.canceled || !result.filePaths[0]) return null
-  return result.filePaths[0]
-})
-
-handleMainIpc(
-  'desktop:write-recording-manifest',
-  async (
-    _event,
-    payload: { outputDir: string; fileName: string; json: string }
-  ): Promise<{ ok: true; path: string } | { ok: false; reason: string }> => {
-    const outputDir = asAbsolutePath(payload?.outputDir)
-    const fileName = typeof payload?.fileName === 'string' ? payload.fileName.trim() : ''
-    const json = asBoundedText(payload?.json, 4 * 1024 * 1024)
-    if (!outputDir || !(await isWritableDirectory(outputDir))) {
-      return { ok: false as const, reason: 'Invalid output directory' }
-    }
-    if (!fileName || fileName.includes('..') || /[<>:"/\\|?*]/.test(fileName)) {
-      return { ok: false as const, reason: 'Invalid manifest file name' }
-    }
-    if (!fileName.toLowerCase().endsWith('.json')) {
-      return { ok: false as const, reason: 'Manifest must be a .json file' }
-    }
-    if (json === null) {
-      return { ok: false as const, reason: 'Invalid JSON payload' }
-    }
-    try {
-      JSON.parse(json)
-    } catch {
-      return { ok: false as const, reason: 'Invalid JSON payload' }
-    }
-    const outPath = path.join(outputDir, fileName)
-    await fs.writeFile(outPath, json, 'utf8')
-    return { ok: true as const, path: outPath }
-  }
-)
-
-handleMainIpc(
-  'desktop:save-model-file',
+  IPC_INVOKE.saveModelFile,
   async (
     _event,
     payload: {
@@ -1282,10 +634,7 @@ handleMainIpc(
     if (sourcePath === null) {
       return { ok: false as const, reason: 'Invalid source path' }
     }
-    const denied = authorizeProtectedAction(
-      payload?.protectedSessionId,
-      p => p.allowExport
-    )
+    const denied = authorizeProtectedAction(payload?.protectedSessionId, p => p.allowExport)
     if (denied) return { ok: false as const, reason: denied }
     const defaultName = asDefaultName(payload?.defaultName, 'model')
     const format = payload?.format === 'gltf' ? 'gltf' : 'glb'
@@ -1293,8 +642,7 @@ handleMainIpc(
       typeof payload?.dialogTitle === 'string' && payload.dialogTitle.trim()
         ? payload.dialogTitle.trim().slice(0, 128)
         : t('decimate.saveDialogTitle')
-    const filterName =
-      format === 'gltf' ? t('menu.filterGltf') : t('decimate.filterGlb')
+    const filterName = format === 'gltf' ? t('menu.filterGltf') : t('decimate.filterGlb')
     const bytes = asBinary(payload?.data, MAX_MODEL_EXPORT_BYTES)
     if (!bytes) {
       return { ok: false as const, reason: 'Empty file' }
@@ -1322,7 +670,7 @@ handleMainIpc(
   }
 )
 
-handleMainIpc('desktop:choose-cache-dir', async () => {
+handleMainIpc(IPC_INVOKE.chooseCacheDir, async () => {
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, {
     title: t('prefs.cacheDir.chooseTitle'),
@@ -1332,18 +680,18 @@ handleMainIpc('desktop:choose-cache-dir', async () => {
   return result.filePaths[0]
 })
 
-handleMainIpc('desktop:set-cache-dir', async (_event, dir: string) => {
+handleMainIpc(IPC_INVOKE.setCacheDir, async (_event, dir: string) => {
   const safeDir = asOptionalAbsolutePath(dir)
   if (safeDir === null) return
   appCacheDir = safeDir
 })
 
-handleMainIpc('desktop:set-watched-model-paths', async (_event, paths: string[]) => {
+handleMainIpc(IPC_INVOKE.setWatchedModelPaths, async (_event, paths: string[]) => {
   const safePaths = asWatchedPaths(paths).filter(isModelFileName)
   syncModelWatchers(safePaths, () => mainWindow)
 })
 
-handleMainIpc('desktop:read-model-path', async (_event, filePath: string) => {
+handleMainIpc(IPC_INVOKE.readModelPath, async (_event, filePath: string) => {
   const safePath = asAbsolutePath(filePath)
   if (!safePath || !isModelFileName(safePath)) {
     throw new Error('Invalid model path')
@@ -1351,72 +699,64 @@ handleMainIpc('desktop:read-model-path', async (_event, filePath: string) => {
   return readModelFileAndRemember(safePath)
 })
 
-handleMainIpc('desktop:read-glb-path', async (_event, filePath: string) => {
-  const safePath = asAbsolutePath(filePath)
-  if (!safePath || !isModelFileName(safePath)) {
-    throw new Error('Invalid model path')
-  }
-  return readModelFileAndRemember(safePath)
-})
-
-handleMainIpc('desktop:remember-recent-path', async (_event, filePath: string) => {
+handleMainIpc(IPC_INVOKE.rememberRecentPath, async (_event, filePath: string) => {
   const safePath = asAbsolutePath(filePath)
   if (!safePath || !isModelFileName(safePath)) return
   await addRecentPath(safePath)
   notifyRecentPathsChanged()
 })
 
-handleMainIpc('desktop:get-recent-paths', async () => loadRecentPaths())
+handleMainIpc(IPC_INVOKE.getRecentPaths, async () => loadRecentPaths())
 
-handleMainIpc('desktop:set-recent-max', async (_event, max: number) => {
+handleMainIpc(IPC_INVOKE.setRecentMax, async (_event, max: number) => {
   const paths = await setRecentMax(max)
   notifyRecentPathsChanged()
   return paths
 })
 
-handleMainIpc('desktop:clear-recent-paths', async () => {
+handleMainIpc(IPC_INVOKE.clearRecentPaths, async () => {
   const paths = await clearRecentPaths()
   notifyRecentPathsChanged()
   return paths
 })
 
-handleMainIpc('desktop:window-menu-action', async (_event, action: WindowMenuAction) => {
+handleMainIpc(IPC_INVOKE.windowMenuAction, async (_event, action: WindowMenuAction) => {
   if (!isWindowMenuAction(action)) return
   await runWindowMenuAction(action)
 })
 
-handleMainIpc('desktop:check-for-updates', async () => {
+handleMainIpc(IPC_INVOKE.checkForUpdates, async () => {
   await checkForAppUpdates({ silent: false })
 })
 
-handleMainIpc('desktop:get-app-version', async () => getAppVersion())
+handleMainIpc(IPC_INVOKE.getAppVersion, async () => getAppVersion())
 
-handleMainIpc('desktop:get-update-status', async () => getUpdateStatus())
+handleMainIpc(IPC_INVOKE.getUpdateStatus, async () => getUpdateStatus())
 
-handleMainIpc('desktop:install-update', async () => quitAndInstallUpdate())
+handleMainIpc(IPC_INVOKE.installUpdate, async () => quitAndInstallUpdate())
 
-handleMainIpc('desktop:download-update', async () => {
+handleMainIpc(IPC_INVOKE.downloadUpdate, async () => {
   const result = await downloadPendingUpdate()
   return result.ok === true
 })
 
-handleMainIpc('desktop:dismiss-update', async () => {
+handleMainIpc(IPC_INVOKE.dismissUpdate, async () => {
   dismissPendingUpdate()
 })
 
-handleMainIpc('desktop:set-auto-update-enabled', async (_event, enabled: boolean) => {
+handleMainIpc(IPC_INVOKE.setAutoUpdateEnabled, async (_event, enabled: boolean) => {
   setAutoUpdateEnabled(enabled === true)
   if (enabled === true && app.isPackaged && process.platform !== 'darwin') {
     void checkForAppUpdates({ silent: true })
   }
 })
 
-handleMainIpc('desktop:open-external-url', async (_event, url: string) => {
+handleMainIpc(IPC_INVOKE.openExternalUrl, async (_event, url: string) => {
   if (typeof url !== 'string' || !isHttpUrl(url)) return
   await shell.openExternal(new URL(url).toString())
 })
 
-handleMainIpc('desktop:get-window-chrome', async () => {
+handleMainIpc(IPC_INVOKE.getWindowChrome, async () => {
   const platform =
     process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'linux'
   return {
@@ -1428,26 +768,22 @@ handleMainIpc('desktop:get-window-chrome', async () => {
   }
 })
 
-handleMainIpc('desktop:set-locale', async (_event, locale: string) => {
+handleMainIpc(IPC_INVOKE.setLocale, async (_event, locale: string) => {
   if (!isLocale(locale)) return
   applyAppLocale(locale)
 })
 
-handleMainIpc('desktop:set-preview-theme', async (_event, theme: string) => {
-  if (!isPreviewTheme(theme)) return
-})
-
-handleMainIpc('desktop:open-default-apps-settings', async (_event, ext?: string) => {
+handleMainIpc(IPC_INVOKE.openDefaultAppsSettings, async (_event, ext?: string) => {
   await openDefaultAppsSettings(asAllowedDefaultAppExt(ext))
 })
 
-handleMainIpc('desktop:show-item-in-folder', async (_event, filePath: string) => {
+handleMainIpc(IPC_INVOKE.showItemInFolder, async (_event, filePath: string) => {
   const safePath = asAbsolutePath(filePath)
   if (!safePath) return
   shell.showItemInFolder(safePath)
 })
 
-handleMainIpc('desktop:open-path', async (_event, filePath: string) => {
+handleMainIpc(IPC_INVOKE.openPath, async (_event, filePath: string) => {
   const safePath = asAbsolutePath(filePath)
   if (!safePath) {
     return { ok: false as const, reason: 'Invalid path' }
