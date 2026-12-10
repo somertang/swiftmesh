@@ -11,10 +11,15 @@
   },
   "main": "dist-electron/main.js",
   "type": "module",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0 <10.0.0"
+  },
   "scripts": {
     "dev": "node scripts/sync-gltf-vendor.mjs && vite",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "build": "node scripts/sync-gltf-vendor.mjs && tsc -p tsconfig.json --noEmit && vite build",
     "test": "vitest run",
     "sync:vendor": "node scripts/sync-gltf-vendor.mjs",
