@@ -386,6 +386,22 @@ export const WatermarkToolDialog: FC<Props> = ({
     [width]
   )
 
+  const onResizeKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      const step = event.shiftKey ? 48 : 16
+      let next: number | null = null
+      if (event.key === 'ArrowRight') next = width + step
+      else if (event.key === 'ArrowLeft') next = width - step
+      else if (event.key === 'Home') next = PANEL_WIDTH_DEFAULT
+      if (next === null) return
+      event.preventDefault()
+      const clamped = Math.min(PANEL_WIDTH_MAX, Math.max(PANEL_WIDTH_MIN, next))
+      sessionPanelWidth = clamped
+      setWidth(clamped)
+    },
+    [width]
+  )
+
   const canSubmit = Boolean(currentModel) && !busy && (mode === 'text' ? Boolean(text.trim()) : Boolean(imageEl))
 
   if (!open) return null
@@ -613,9 +629,14 @@ export const WatermarkToolDialog: FC<Props> = ({
 
         <div
           className="inspect-resize-handle"
+          tabIndex={0}
           onPointerDown={onResizePointerDown}
+          onKeyDown={onResizeKeyDown}
           role="separator"
           aria-orientation="vertical"
+          aria-valuemin={PANEL_WIDTH_MIN}
+          aria-valuemax={PANEL_WIDTH_MAX}
+          aria-valuenow={Math.round(width)}
           aria-label={t('common.resizePanel')}
         />
       </div>

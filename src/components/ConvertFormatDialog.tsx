@@ -8,6 +8,7 @@ import DialogContent from '@mui/material/DialogContent'
 import FormControl from '@mui/material/FormControl'
 import FormControlLabel from '@mui/material/FormControlLabel'
 import FormHelperText from '@mui/material/FormHelperText'
+import IconButton from '@mui/material/IconButton'
 import InputLabel from '@mui/material/InputLabel'
 import LinearProgress from '@mui/material/LinearProgress'
 import MenuItem from '@mui/material/MenuItem'
@@ -236,6 +237,15 @@ export const ConvertFormatDialog: FC<Props> = ({
           </h2>
           <p className="update-dialog-subtitle">{t('convert.subtitle')}</p>
         </div>
+        <IconButton
+          className="update-dialog-close"
+          size="small"
+          disabled={busy}
+          onClick={onClose}
+          aria-label={t('common.close')}
+        >
+          <Icon icon="material-symbols:close" aria-hidden />
+        </IconButton>
       </header>
 
       <form

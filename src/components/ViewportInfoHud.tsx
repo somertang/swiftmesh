@@ -7,14 +7,12 @@ type ViewportInfoHudProps = {
   projection: CameraProjection
   viewZoom: number | null
   unitScale: number | null
-  shiftDown?: boolean
 }
 
 export function ViewportInfoHud({
   projection,
   viewZoom,
   unitScale,
-  shiftDown = false,
 }: ViewportInfoHudProps) {
   const t = useT()
   const projectionLabel = t(
@@ -26,7 +24,7 @@ export function ViewportInfoHud({
 
   return (
     <div
-      className={`viewport-info-hud${shiftDown ? ' is-shifted' : ''}`}
+      className="viewport-info-hud"
       role="status"
       aria-label={[projectionLabel, ...details].join(', ')}
     >

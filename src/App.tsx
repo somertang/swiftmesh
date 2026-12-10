@@ -32,7 +32,7 @@ import {
   UpdateAvailableDialog,
   type UpdateDialogPhase,
 } from './components/UpdateAvailableDialog'
-import { SceneSettingsPanels } from './components/SceneSettingsPanels'
+import { SceneSettingsPanels, type ScenePanelId } from './components/SceneSettingsPanels'
 import { DEFAULT_CAMERA, type CameraProjection } from './config/cameraDefaults'
 import { useRecordingWorkflow } from './hooks/useRecordingWorkflow'
 import { needsExportMask } from './lib/recordingPresets'
@@ -130,6 +130,14 @@ export default function App() {
   const [convertOpen, setConvertOpen] = useState(false)
   const [watermarkOpen, setWatermarkOpen] = useState(false)
   const [watermarkPreview, setWatermarkPreview] = useState<WatermarkConfig | null>(null)
+  const [scenePanelByGroup, setScenePanelByGroup] = useState<Record<string, ScenePanelId>>({})
+  const [closeInspectSignalByGroup, setCloseInspectSignalByGroup] = useState<Record<string, number>>(
+    {}
+  )
+  const narrowByGroupRef = useRef<Record<string, boolean>>({})
+  const leftInspectOpenByGroupRef = useRef<Record<string, boolean>>({})
+  const watermarkOpenRef = useRef(watermarkOpen)
+  watermarkOpenRef.current = watermarkOpen
   const confirmCloseTabsRef = useRef(readPreferences().general.confirmCloseTabs)
   const sessionPersistReadyRef = useRef(false)
   const autoReloadRef = useRef(readPreferences().performance.autoReloadOnChange)
@@ -533,6 +541,67 @@ export default function App() {
     })
   }, [])
 
+  const closeWatermark = useCallback(() => {
+    setWatermarkOpen(false)
+    setWatermarkPreview(null)
+  }, [])
+
+  const openWatermarkTool = useCallback(() => {
+    const focusedGroupId = tabStateRef.current.focusedGroupId
+    setWatermarkOpen(true)
+    if (narrowByGroupRef.current[focusedGroupId]) {
+      setScenePanelByGroup(prev => (prev[focusedGroupId] ? { ...prev, [focusedGroupId]: null } : prev))
+    }
+  }, [])
+
+  const handleLeftPanelWillOpen = useCallback(
+    (groupId: string) => {
+      if (watermarkOpenRef.current && groupId === tabStateRef.current.focusedGroupId) {
+        closeWatermark()
+      }
+      if (narrowByGroupRef.current[groupId]) {
+        setScenePanelByGroup(prev => (prev[groupId] ? { ...prev, [groupId]: null } : prev))
+      }
+    },
+    [closeWatermark]
+  )
+
+  const handleSurfaceToolWillOpen = useCallback(
+    (groupId: string) => {
+      if (watermarkOpenRef.current && groupId === tabStateRef.current.focusedGroupId) {
+        closeWatermark()
+      }
+    },
+    [closeWatermark]
+  )
+
+  const handlePaneNarrowChange = useCallback((groupId: string, narrow: boolean) => {
+    narrowByGroupRef.current[groupId] = narrow
+    if (!narrow) return
+    const leftOccupied =
+      Boolean(leftInspectOpenByGroupRef.current[groupId]) ||
+      (watermarkOpenRef.current && groupId === tabStateRef.current.focusedGroupId)
+    if (leftOccupied) {
+      setScenePanelByGroup(prev => (prev[groupId] ? { ...prev, [groupId]: null } : prev))
+    }
+  }, [])
+
+  const handleScenePanelChange = useCallback(
+    (groupId: string, nextPanel: ScenePanelId) => {
+      setScenePanelByGroup(prev => ({ ...prev, [groupId]: nextPanel }))
+      if (nextPanel !== null && narrowByGroupRef.current[groupId]) {
+        setCloseInspectSignalByGroup(prev => ({
+          ...prev,
+          [groupId]: (prev[groupId] ?? 0) + 1,
+        }))
+        if (watermarkOpenRef.current && groupId === tabStateRef.current.focusedGroupId) {
+          closeWatermark()
+        }
+      }
+    },
+    [closeWatermark]
+  )
+
   useEffect(() => {
     if (!window.desktop?.onAddWatermarkRequest) return
     return window.desktop.onAddWatermarkRequest(() => {
@@ -540,9 +609,9 @@ export default function App() {
       const focused = getActiveTab(tabStateRef.current)
       if (!focused?.model || focused.permissions?.allowExport === false) return
       if (tabStateRef.current.tabs.some(tab => tab.recording || tab.exporting)) return
-      setWatermarkOpen(true)
+      openWatermarkTool()
     })
-  }, [])
+  }, [openWatermarkTool])
 
   useEffect(() => {
     if (!window.desktop) return
@@ -955,7 +1024,7 @@ export default function App() {
             setEncryptOpen(true)
           }}
           onConvertFormat={() => setConvertOpen(true)}
-          onAddWatermark={() => setWatermarkOpen(true)}
+          onAddWatermark={openWatermarkTool}
           encryptDisabled={encryptDisabled || sessionLocked}
           watermarkDisabled={watermarkDisabled}
         />
@@ -1097,12 +1166,22 @@ export default function App() {
                             ? watermarkPreview
                             : null
                         }
+                        watermarkOpen={watermarkOpen && group.id === tabState.focusedGroupId}
+                        closeInspectSignal={closeInspectSignalByGroup[group.id] ?? 0}
+                        onLeftPanelWillOpen={() => handleLeftPanelWillOpen(group.id)}
+                        onSurfaceToolWillOpen={() => handleSurfaceToolWillOpen(group.id)}
+                        onInspectOpenChange={open => {
+                          leftInspectOpenByGroupRef.current[group.id] = open
+                        }}
+                        onNarrowChange={narrow => handlePaneNarrowChange(group.id, narrow)}
                       />
                       <SceneSettingsPanels
                         lighting={groupTab.lighting}
                         camera={groupTab.camera}
                         shadingMode={groupTab.shadingMode}
                         disabled={groupLocked || groupTab.loading}
+                        openPanel={scenePanelByGroup[group.id] ?? null}
+                        onOpenPanelChange={next => handleScenePanelChange(group.id, next)}
                         onShadingModeChange={mode =>
                           setTabState(prev => patchTab(prev, groupTab.id, { shadingMode: mode }))
                         }
@@ -1213,22 +1292,21 @@ export default function App() {
                       ) : null}
                     </>
                   ) : (
-                    <div className="empty flex flex-col items-center justify-center gap-3">
-                      <div className="empty-brand flex flex-col items-center">
-                        <img src={logoUrl} alt="" className="empty-brand-logo" />
-                        <h1 className="empty-title text-2xl font-semibold">SwiftMesh</h1>
+                    <div className="empty">
+                      <div className="empty-card">
+                        <div className="empty-brand flex flex-col items-center">
+                          <img src={logoUrl} alt="" className="empty-brand-logo" />
+                          <h1 className="empty-title text-2xl font-semibold">SwiftMesh</h1>
+                        </div>
+                        {openButton}
+                        <div className="empty-hint max-w-md text-center text-sm">{t('app.emptyHint')}</div>
                       </div>
-                      {openButton}
-                      <div className="empty-hint max-w-md text-center text-sm opacity-70">{t('app.emptyHint')}</div>
                     </div>
                   )}
                   {watermarkOpen && group.id === tabState.focusedGroupId ? (
                     <WatermarkToolDialog
                       open={watermarkOpen}
-                      onClose={() => {
-                        setWatermarkOpen(false)
-                        setWatermarkPreview(null)
-                      }}
+                      onClose={closeWatermark}
                       currentModel={groupTab.model}
                       allowExport={groupTab.permissions?.allowExport !== false}
                       onPreviewConfigChange={setWatermarkPreview}
@@ -1248,8 +1326,13 @@ export default function App() {
                 {index === 0 && tabState.groups.length === 2 ? (
                   <div
                     className="editor-splitter"
+                    tabIndex={0}
                     role="separator"
                     aria-orientation={tabState.splitDirection === 'down' ? 'horizontal' : 'vertical'}
+                    aria-valuemin={20}
+                    aria-valuemax={80}
+                    aria-valuenow={Math.round(tabState.splitRatio * 100)}
+                    aria-label={t('common.resizePanel')}
                     onPointerDown={event => {
                       event.preventDefault()
                       const container = event.currentTarget.parentElement?.parentElement
@@ -1268,6 +1351,28 @@ export default function App() {
                       }
                       window.addEventListener('pointermove', onMove)
                       window.addEventListener('pointerup', onUp)
+                    }}
+                    onKeyDown={event => {
+                      const step = event.shiftKey ? 0.1 : 0.05
+                      const down = tabState.splitDirection === 'down'
+                      const decKey = down ? 'ArrowUp' : 'ArrowLeft'
+                      const incKey = down ? 'ArrowDown' : 'ArrowRight'
+                      if (event.key === decKey) {
+                        event.preventDefault()
+                        setTabState(prev => ({ ...prev, splitRatio: Math.max(0.2, prev.splitRatio - step) }))
+                      } else if (event.key === incKey) {
+                        event.preventDefault()
+                        setTabState(prev => ({ ...prev, splitRatio: Math.min(0.8, prev.splitRatio + step) }))
+                      } else if (event.key === 'Home') {
+                        event.preventDefault()
+                        setTabState(prev => ({ ...prev, splitRatio: 0.2 }))
+                      } else if (event.key === 'End') {
+                        event.preventDefault()
+                        setTabState(prev => ({ ...prev, splitRatio: 0.8 }))
+                      } else if (event.key === 'Enter') {
+                        event.preventDefault()
+                        setTabState(prev => ({ ...prev, splitRatio: 0.5 }))
+                      }
                     }}
                   />
                 ) : null}

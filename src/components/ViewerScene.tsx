@@ -63,6 +63,11 @@ import {
   isTransformMode,
   type ViewportInteractionToolId,
 } from '../lib/viewportTools'
+import {
+  isNarrowPaneWidth,
+  resolveInspectPanelSelection,
+  resolveViewportToolToggle,
+} from '../lib/panelCoordination'
 import { TransformHistory } from '../lib/transform/transformHistory'
 import type { InspectPanelId } from '../lib/inspectPanelIds'
 import { ObjectTransformGizmo } from './transform/ObjectTransformGizmo'
@@ -177,6 +182,14 @@ type ViewerSceneProps = {
   watermarkText?: string | null
   /** Live Tools → Add Watermark preview (shader only; never mutates inspectRoot). */
   watermarkPreview?: WatermarkConfig | null
+  /** True when the Watermark dock is currently open on this pane. */
+  watermarkOpen?: boolean
+  /** Incremented by parent when another surface forces the left inspect panel closed. */
+  closeInspectSignal?: number
+  onLeftPanelWillOpen?: () => void
+  onSurfaceToolWillOpen?: () => void
+  onInspectOpenChange?: (open: boolean) => void
+  onNarrowChange?: (narrow: boolean) => void
 }
 
 export function ViewerScene({
@@ -208,6 +221,12 @@ export function ViewerScene({
   allowInspectAssets = true,
   watermarkText = null,
   watermarkPreview = null,
+  watermarkOpen = false,
+  closeInspectSignal = 0,
+  onLeftPanelWillOpen,
+  onSurfaceToolWillOpen,
+  onInspectOpenChange,
+  onNarrowChange,
 }: ViewerSceneProps) {
   const t = useT()
   const { previewTheme } = usePreviewTheme()
@@ -266,6 +285,19 @@ export function ViewerScene({
   const [activeViewportTool, setActiveViewportTool] = useState<ViewportInteractionToolId | null>(
     null
   )
+  const activeInspectPanelRef = useRef(activeInspectPanel)
+  activeInspectPanelRef.current = activeInspectPanel
+  const activeViewportToolRef = useRef(activeViewportTool)
+  activeViewportToolRef.current = activeViewportTool
+  const onLeftPanelWillOpenRef = useRef(onLeftPanelWillOpen)
+  onLeftPanelWillOpenRef.current = onLeftPanelWillOpen
+  const onSurfaceToolWillOpenRef = useRef(onSurfaceToolWillOpen)
+  onSurfaceToolWillOpenRef.current = onSurfaceToolWillOpen
+  const onInspectOpenChangeRef = useRef(onInspectOpenChange)
+  onInspectOpenChangeRef.current = onInspectOpenChange
+  const onNarrowChangeRef = useRef(onNarrowChange)
+  onNarrowChangeRef.current = onNarrowChange
+  const lastNarrowRef = useRef<boolean | null>(null)
   const [gizmoDragging, setGizmoDragging] = useState(false)
   const transformHistoryRef = useRef(new TransformHistory())
   const sceneRootRef = useRef<HTMLDivElement>(null)
@@ -625,17 +657,27 @@ export function ViewerScene({
     setSelectedId(id)
   }, [])
 
-  /** Viewport pick selects the hierarchy node under the cursor (same as Hierarchy panel). */
-  const handlePick = useCallback((object: Object3D | null) => {
-    if (!object) {
-      setSelectedId(null)
-      return
-    }
-    const id = object.userData.__hierId as string | undefined
-    if (!id) return
-    setActiveInspectPanel('hierarchy')
-    setSelectedId(id)
+  const openInspectPanel = useCallback((next: InspectPanelId | null) => {
+    const res = resolveInspectPanelSelection(activeViewportToolRef.current, next)
+    setActiveViewportTool(res.nextTool)
+    setActiveInspectPanel(res.nextInspect)
+    if (res.openedInspect) onLeftPanelWillOpenRef.current?.()
   }, [])
+
+  /** Viewport pick selects the hierarchy node under the cursor (same as Hierarchy panel). */
+  const handlePick = useCallback(
+    (object: Object3D | null) => {
+      if (!object) {
+        setSelectedId(null)
+        return
+      }
+      const id = object.userData.__hierId as string | undefined
+      if (!id) return
+      openInspectPanel('hierarchy')
+      setSelectedId(id)
+    },
+    [openInspectPanel]
+  )
 
   useEffect(() => {
     if (innerRoot) {
@@ -661,6 +703,11 @@ export function ViewerScene({
     const update = () => {
       const h = el.clientHeight
       if (h > 0) setViewportAspect(el.clientWidth / h)
+      const narrow = isNarrowPaneWidth(el.clientWidth)
+      if (lastNarrowRef.current !== narrow) {
+        lastNarrowRef.current = narrow
+        onNarrowChangeRef.current?.(narrow)
+      }
     }
     update()
     const ro = new ResizeObserver(update)
@@ -668,17 +715,43 @@ export function ViewerScene({
     return () => ro.disconnect()
   }, [])
 
+  useEffect(() => {
+    onInspectOpenChangeRef.current?.(activeInspectPanel !== null)
+  }, [activeInspectPanel])
+
+  useEffect(() => {
+    if (!watermarkOpen) return
+    setActiveInspectPanel(null)
+    setActiveViewportTool(prev => (isSurfaceToolId(prev) ? null : prev))
+  }, [watermarkOpen])
+
+  useEffect(() => {
+    if (closeInspectSignal > 0) {
+      setActiveInspectPanel(null)
+    }
+  }, [closeInspectSignal])
+
   const viewZoom = useMemo(
     () => viewZoomFactor(cameraSettings, modelRoot, viewportAspect),
     [cameraSettings, modelRoot, viewportAspect]
   )
 
-  const handleInspectToggle = useCallback((id: InspectPanelId) => {
-    setActiveInspectPanel(prev => (prev === id ? null : id))
-  }, [])
+  const handleInspectToggle = useCallback(
+    (id: InspectPanelId) => {
+      openInspectPanel(activeInspectPanelRef.current === id ? null : id)
+    },
+    [openInspectPanel]
+  )
 
   const handleInteractionToggle = useCallback((id: ViewportInteractionToolId) => {
-    setActiveViewportTool(prev => (prev === id ? null : id))
+    const res = resolveViewportToolToggle(
+      activeViewportToolRef.current,
+      activeInspectPanelRef.current,
+      id
+    )
+    setActiveViewportTool(res.nextTool)
+    setActiveInspectPanel(res.nextInspect)
+    if (res.openedSurfaceTool) onSurfaceToolWillOpenRef.current?.()
   }, [])
 
   /** Opening move/rotate/scale forces selection onto the whole-model root (gizmo target). */
@@ -805,13 +878,27 @@ export function ViewerScene({
           allowInspectAssets={allowInspectAssets}
         />
       ) : null}
-      {showInfoHud && !recording ? (
-        <ViewportInfoHud
-          projection={cameraSettings.projection}
-          viewZoom={viewZoom}
-          unitScale={modelRoot ? modelRoot.scale.x : null}
-          shiftDown={isSurfaceToolId(activeViewportTool)}
-        />
+      {!recording && (showInfoHud || isSurfaceToolId(activeViewportTool)) ? (
+        <div
+          className={`viewport-top-left-stack${isSurfaceToolId(activeViewportTool) ? ' has-options' : ''}`}
+        >
+          <ViewportToolOptions
+            active={activeViewportTool}
+            annotateColor={annotateColor}
+            onAnnotateColorChange={setAnnotateColor}
+            canClearAnnotate={strokes.length > 0}
+            canClearMeasure={measurements.length > 0}
+            onClearAnnotate={() => setStrokes([])}
+            onClearMeasure={() => setMeasurements([])}
+          />
+          {showInfoHud ? (
+            <ViewportInfoHud
+              projection={cameraSettings.projection}
+              viewZoom={viewZoom}
+              unitScale={modelRoot ? modelRoot.scale.x : null}
+            />
+          ) : null}
+        </div>
       ) : null}
       {!recording && animations.length > 0 ? (
         <AnimationPlaybackBar
@@ -827,17 +914,6 @@ export function ViewerScene({
           onToggleLoop={handleToggleLoop}
         />
       ) : null}
-      {!recording ? (
-        <ViewportToolOptions
-          active={activeViewportTool}
-          annotateColor={annotateColor}
-          onAnnotateColorChange={setAnnotateColor}
-          canClearAnnotate={strokes.length > 0}
-          canClearMeasure={measurements.length > 0}
-          onClearAnnotate={() => setStrokes([])}
-          onClearMeasure={() => setMeasurements([])}
-        />
-      ) : null}
       {isProfessional && !recording ? (
         <NavGizmoCard apiRef={navGizmoApiRef} orientationRef={navGizmoOrientationRef} />
       ) : null}
@@ -848,7 +924,7 @@ export function ViewerScene({
           root={hierarchyRoot}
           paths={hierarchyPaths}
           selectedId={selectedId}
-          onOpenChange={open => setActiveInspectPanel(open ? 'hierarchy' : null)}
+          onOpenChange={open => openInspectPanel(open ? 'hierarchy' : null)}
           onSelect={handleHierarchySelect}
           onToggleVisible={handleToggleVisible}
         />

@@ -1,4 +1,9 @@
-import { useCallback, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import {
+  useCallback,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { type InspectPanelId } from './inspectPanelIds'
 
 /** Session-only remembered widths (survives panel close/reopen, not page refresh). */
@@ -13,12 +18,21 @@ export const PANEL_WIDTH_DEFAULTS: Record<InspectPanelId, number> = {
   decimate: 340,
 }
 
-const PANEL_WIDTH_MIN = 220
-const PANEL_WIDTH_MAX = 720
+export const PANEL_WIDTH_MIN = 220
+export const PANEL_WIDTH_MAX = 720
 
 export function usePanelWidth(panelId: InspectPanelId) {
   const [width, setWidth] = useState(
     () => sessionWidths.get(panelId) ?? PANEL_WIDTH_DEFAULTS[panelId]
+  )
+
+  const commitWidth = useCallback(
+    (next: number) => {
+      const clamped = Math.min(PANEL_WIDTH_MAX, Math.max(PANEL_WIDTH_MIN, next))
+      sessionWidths.set(panelId, clamped)
+      setWidth(clamped)
+    },
+    [panelId]
   )
 
   const onResizePointerDown = useCallback(
@@ -33,12 +47,7 @@ export function usePanelWidth(panelId: InspectPanelId) {
       target.setPointerCapture(event.pointerId)
 
       const onMove = (ev: PointerEvent) => {
-        const next = Math.min(
-          PANEL_WIDTH_MAX,
-          Math.max(PANEL_WIDTH_MIN, startWidth + (ev.clientX - startX))
-        )
-        sessionWidths.set(panelId, next)
-        setWidth(next)
+        commitWidth(startWidth + (ev.clientX - startX))
       }
 
       const onUp = (ev: PointerEvent) => {
@@ -52,8 +61,25 @@ export function usePanelWidth(panelId: InspectPanelId) {
       target.addEventListener('pointerup', onUp)
       target.addEventListener('pointercancel', onUp)
     },
-    [panelId, width]
+    [commitWidth, width]
   )
 
-  return { width, onResizePointerDown }
+  const onResizeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      const step = event.shiftKey ? 48 : 16
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        commitWidth(width + step)
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        commitWidth(width - step)
+      } else if (event.key === 'Home') {
+        event.preventDefault()
+        commitWidth(PANEL_WIDTH_DEFAULTS[panelId])
+      }
+    },
+    [commitWidth, panelId, width]
+  )
+
+  return { width, onResizePointerDown, onResizeKeyDown }
 }

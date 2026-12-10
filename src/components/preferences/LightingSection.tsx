@@ -63,11 +63,12 @@ export const LightingSection: FC<LightingSectionProps> = ({
               htmlInput: { step: 0.05, min: 0.1, max: 3 },
             }}
             value={lighting.exposure}
-            onChange={e =>
-              updateLighting({
-                exposure: Number(e.target.value) || lighting.exposure,
-              })
-            }
+            onChange={e => {
+              const raw = e.target.value
+              if (raw === '') return
+              const n = Number(raw)
+              if (Number.isFinite(n)) updateLighting({ exposure: n })
+            }}
           />
         </PrefRow>
       ) : null}
@@ -86,11 +87,12 @@ export const LightingSection: FC<LightingSectionProps> = ({
               htmlInput: { step: 0.05, min: 0, max: 3 },
             }}
             value={lighting.envIntensity}
-            onChange={e =>
-              updateLighting({
-                envIntensity: Number(e.target.value) || lighting.envIntensity,
-              })
-            }
+            onChange={e => {
+              const raw = e.target.value
+              if (raw === '') return
+              const n = Number(raw)
+              if (Number.isFinite(n)) updateLighting({ envIntensity: n })
+            }}
           />
         </PrefRow>
       ) : null}

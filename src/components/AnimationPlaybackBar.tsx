@@ -61,6 +61,7 @@ export function AnimationPlaybackBar({
         size="small"
         title={playLabel}
         aria-label={playLabel}
+        aria-pressed={playing}
         onClick={onTogglePlay}
       >
         <Icon icon={playing ? 'material-symbols:pause' : 'material-symbols:play-arrow'} aria-hidden />

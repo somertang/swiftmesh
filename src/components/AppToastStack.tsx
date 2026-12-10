@@ -123,6 +123,8 @@ function ToastCard({
       <Alert
         severity="success"
         variant="standard"
+        role="status"
+        aria-live="polite"
         onClose={() => onRequestExit(toast.id)}
         sx={themedSnackAlertSx('primary')}
       >
@@ -187,6 +189,8 @@ function ToastCard({
       <Alert
         severity={toast.severity}
         variant="standard"
+        role={toast.severity === 'error' ? 'alert' : 'status'}
+        aria-live={toast.severity === 'error' ? 'assertive' : 'polite'}
         onClose={() => onRequestExit(toast.id)}
         sx={themedSnackAlertSx(toast.severity === 'error' ? 'error' : 'primary')}
       >

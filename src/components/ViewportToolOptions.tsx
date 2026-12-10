@@ -35,12 +35,13 @@ export function ViewportToolOptions({
               key={color}
               type="button"
               className={`viewport-tool-swatch${annotateColor === color ? ' is-active' : ''}`}
-              style={{ background: color }}
               title={color}
               aria-label={color}
               aria-pressed={annotateColor === color}
               onClick={() => onAnnotateColorChange(color)}
-            />
+            >
+              <span className="viewport-tool-swatch-dot" style={{ background: color }} aria-hidden />
+            </button>
           ))}
         </div>
       ) : null}

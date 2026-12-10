@@ -32,7 +32,7 @@ export const en = {
   'app.openFile': 'Open local file',
   'app.openingFile': 'Opening…',
   'app.emptyHint':
-    'Supports .glb / .gltf / .obj / .fbx. You can also drag files here. When a model is already open, use + to open another in a new tab.',
+    'Supports .glb / .gltf / .obj / .fbx / .smsh. You can also drag files here. When a model is already open, use + to open another in a new tab.',
   'app.loadingModel': 'Loading 3D model…',
   'app.status': 'Status',
   'app.progress': 'Progress',
@@ -717,7 +717,7 @@ export const zh: Record<MessageKey, string> = {
   'app.openFile': '选择本地文件',
   'app.openingFile': '正在打开…',
   'app.emptyHint':
-    '支持 .glb / .gltf / .obj / .fbx，也可拖拽到此区域。已有模型时请用 + 新建标签打开新文件。',
+    '支持 .glb / .gltf / .obj / .fbx / .smsh，也可拖拽到此区域。已有模型时请用 + 新建标签打开新文件。',
   'app.loadingModel': '正在加载 3D 模型…',
   'app.status': '状态',
   'app.progress': '进度',

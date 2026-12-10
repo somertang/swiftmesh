@@ -18,6 +18,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
@@ -383,15 +384,45 @@ export function ModelTabBar({
     return indicatorOffset(list, foreignInsertBefore, null)
   })()
 
+  const onTabTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number, selectDisabled: boolean) => {
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft' || event.key === 'Home' || event.key === 'End') {
+      if (locked) return
+      event.preventDefault()
+      const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+      const targetIndex =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? tabs.length - 1
+            : (index + delta + tabs.length) % tabs.length
+      const nextTab = tabs[targetIndex]
+      if (!nextTab) return
+      onSelect(nextTab.id)
+      const trigger = listRef.current?.querySelector<HTMLButtonElement>(
+        `.model-tab[data-tab-id="${CSS.escape(nextTab.id)}"] .model-tab-trigger`
+      )
+      trigger?.focus()
+      return
+    }
+    if (!selectDisabled && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault()
+      const tab = tabs[index]
+      if (tab) onSelect(tab.id)
+    }
+  }
+
   return (
     <div
       className="model-tab-bar"
-      role="tablist"
-      aria-label={t('app.tabs')}
       data-editor-group-id={groupId}
       onDoubleClick={handleBarDoubleClick}
     >
-      <div ref={listRef} className="model-tab-list">
+      <div
+        ref={listRef}
+        className="model-tab-list"
+        role="tablist"
+        aria-label={t('app.tabs')}
+      >
         {tabs.map((tab, index) => {
           const active = tab.id === activeTabId
           const selectDisabled = locked && !active
@@ -400,32 +431,32 @@ export function ModelTabBar({
           return (
             <div
               key={tab.id}
-              role="tab"
               data-tab-id={tab.id}
               data-tab-index={index}
-              tabIndex={selectDisabled ? -1 : 0}
-              aria-selected={active}
-              aria-disabled={selectDisabled || undefined}
               className={`model-tab${active ? ' is-active' : ''}${selectDisabled ? ' is-disabled' : ''}${isDragging ? ' is-dragging' : ''}`}
               title={tab.title}
               onPointerDown={event => onTabPointerDown(event, tab, index, active)}
               onContextMenu={event => onTabContextMenu(event, tab.id)}
-              onClick={() => {
-                if (suppressClickRef.current) {
-                  suppressClickRef.current = false
-                  return
-                }
-                if (!selectDisabled) onSelect(tab.id)
-              }}
-              onKeyDown={event => {
-                if (selectDisabled) return
-                if (event.key !== 'Enter' && event.key !== ' ') return
-                event.preventDefault()
-                onSelect(tab.id)
-              }}
             >
-              <Icon icon={tabFormatIcon(tab.format)} className="model-tab-icon" aria-hidden />
-              <span className="model-tab-label">{tab.title}</span>
+              <button
+                type="button"
+                role="tab"
+                tabIndex={selectDisabled ? -1 : active ? 0 : -1}
+                disabled={selectDisabled}
+                aria-selected={active}
+                className="model-tab-trigger"
+                onClick={() => {
+                  if (suppressClickRef.current) {
+                    suppressClickRef.current = false
+                    return
+                  }
+                  if (!selectDisabled) onSelect(tab.id)
+                }}
+                onKeyDown={event => onTabTriggerKeyDown(event, index, selectDisabled)}
+              >
+                <Icon icon={tabFormatIcon(tab.format)} className="model-tab-icon" aria-hidden />
+                <span className="model-tab-label">{tab.title}</span>
+              </button>
               <button
                 type="button"
                 className="model-tab-close"

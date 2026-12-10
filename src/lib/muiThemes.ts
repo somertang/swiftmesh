@@ -97,7 +97,7 @@ const PALETTES: Record<UiTheme, ThemePaletteDef> = {
     border: '#2a323c',
     borderStrong: '#3d4654',
     text: '#a6adbb',
-    textMuted: '#7b8496',
+    textMuted: '#8993a5',
     error: '#ff6270',
     errorContrast: '#190507',
     info: '#00b5ff',
