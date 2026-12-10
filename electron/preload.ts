@@ -47,6 +47,9 @@ const desktop: DesktopApi = {
   setContentProtection: (enabled: boolean): Promise<void> =>
     ipcRenderer.invoke('desktop:set-content-protection', enabled),
 
+  releaseProtectedSession: (sessionId: string): Promise<void> =>
+    ipcRenderer.invoke('desktop:release-protected-session', sessionId),
+
   writeClipboardText: (text: string): Promise<void> =>
     ipcRenderer.invoke('desktop:write-clipboard-text', text),
 
@@ -85,6 +88,7 @@ const desktop: DesktopApi = {
     defaultName: string
     data: ArrayBuffer
     sourcePath?: string
+    protectedSessionId?: string
     format?: 'glb' | 'gltf'
     dialogTitle?: string
   }): Promise<{ ok: true; path: string } | { ok: false; reason: string }> =>

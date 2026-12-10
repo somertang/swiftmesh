@@ -1,5 +1,5 @@
 import { dialog, type BrowserWindow } from 'electron'
-import { realpathSync, watch as fsWatch, type FSWatcher } from 'node:fs'
+import { watch as fsWatch, type FSWatcher } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type {
@@ -30,6 +30,8 @@ import {
   type ModelPermissions,
 } from '../src/lib/smsh/permissions'
 import { encryptSmsh, decryptSmsh } from './smshCrypto'
+import { parseProtectedBundleInIsolatedWindow } from './smshParserWindow'
+import { SmshSessionStore } from './smshSessionStore'
 import { addRecentPath } from './recentFiles'
 import type { MessageKey } from '../src/i18n/messages'
 
@@ -40,49 +42,15 @@ type ModelWatchEntry = {
 
 const modelWatchers = new Map<string, ModelWatchEntry>()
 
-/** Permissions for unlocked .smsh models, keyed by absolute path (normalized). */
-const modelPermissionsByPath = new Map<string, ModelPermissions>()
+/** Main-process session store binding unlocked .smsh permissions to opaque session IDs. */
+export const smshSessions = new SmshSessionStore()
 
-function normalizePermPath(filePath: string): string {
-  let resolved: string
-  try {
-    resolved = realpathSync.native(filePath)
-  } catch {
-    resolved = path.resolve(filePath)
-  }
-  return resolved.replace(/\\/g, '/').toLowerCase()
-}
-
-export function rememberPermissions(
-  filePath: string,
-  permissions: ModelPermissions | undefined
-) {
-  const key = normalizePermPath(filePath)
-  if (permissions) modelPermissionsByPath.set(key, permissions)
-  else modelPermissionsByPath.delete(key)
-}
-
-function getPermissionsForPath(filePath: string | undefined | null): ModelPermissions | null {
-  if (!filePath) return null
-  return modelPermissionsByPath.get(normalizePermPath(filePath)) ?? null
-}
-
-export function denyUnlessAllowed(
-  sourcePath: string | undefined,
-  allowed: (p: ModelPermissions) => boolean,
-  reason: string
+export function authorizeProtectedAction(
+  sessionId: string | undefined,
+  allowed: (p: ModelPermissions) => boolean
 ): string | null {
-  const trimmed = typeof sourcePath === 'string' ? sourcePath.trim() : ''
-  if (!trimmed) {
-    for (const perms of modelPermissionsByPath.values()) {
-      if (isPermissionExpired(perms) || !allowed(perms)) return reason
-    }
-    return null
-  }
-  const perms = getPermissionsForPath(trimmed)
-  if (!perms) return null
-  if (isPermissionExpired(perms) || !allowed(perms)) return reason
-  return null
+  const res = smshSessions.authorize(sessionId, allowed)
+  return res.ok ? null : res.reason
 }
 
 function normalizeWatchPath(filePath: string): string {
@@ -357,16 +325,27 @@ export async function unlockModelFile(
         data: toArrayBuffer(e.data),
       }))
 
+    const renderPayload = await parseProtectedBundleInIsolatedWindow({
+      format: bundle.manifest.format,
+      mainData: toArrayBuffer(mainEntry.data),
+      companions,
+    })
+
+    // Zero decrypted plaintext in main process memory after isolated parsing.
+    decrypted.plaintext.fill(0)
+
+    const protectedSessionId = smshSessions.createSession(filePath, permissions)
     const model: OpenedModel = {
       name: path.basename(filePath),
       path: filePath,
-      data: toArrayBuffer(mainEntry.data),
+      // Never hand raw decrypted source bytes to the main renderer.
+      data: new ArrayBuffer(0),
       format: bundle.manifest.format,
-      companions,
       permissions,
+      protectedSessionId,
+      renderPayload,
     }
 
-    rememberPermissions(filePath, permissions)
     await addRecentPath(filePath)
     onRecentAdded()
     return { ok: true, model }

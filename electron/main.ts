@@ -58,13 +58,15 @@ import {
   type ModelPermissions,
 } from '../src/lib/smsh/permissions'
 import {
+  authorizeProtectedAction,
   clearModelWatchers,
-  denyUnlessAllowed,
   encryptModelFile,
   readModelFile,
+  smshSessions,
   syncModelWatchers,
   unlockModelFile,
 } from './modelFiles'
+import { destroyParserWindow } from './smshParserWindow'
 import {
   isLocale,
   translate,
@@ -468,6 +470,7 @@ async function runWindowMenuAction(action: WindowMenuAction) {
       mainWindow?.reload()
       break
     case 'toggleDevTools':
+      if (smshSessions.shouldBlockDevTools()) break
       mainWindow?.webContents.toggleDevTools()
       break
     case 'resetZoom':
@@ -646,6 +649,18 @@ function assertTrustedMainSender(event: Electron.IpcMainInvokeEvent): void {
   }
 }
 
+function syncProtectedWindowGuards(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (smshSessions.shouldBlockDevTools() && mainWindow.webContents.isDevToolsOpened()) {
+    mainWindow.webContents.closeDevTools()
+  }
+  try {
+    mainWindow.setContentProtection(smshSessions.shouldEnforceContentProtection())
+  } catch (error) {
+    console.warn('[content-protection]', error)
+  }
+}
+
 function handleMainIpc<Args extends unknown[], Result>(
   channel: string,
   handler: (event: Electron.IpcMainInvokeEvent, ...args: Args) => Promise<Result> | Result
@@ -706,6 +721,19 @@ function createWindow() {
     event.preventDefault()
   })
 
+  mainWindow.webContents.on('devtools-opened', () => {
+    if (smshSessions.shouldBlockDevTools()) {
+      mainWindow?.webContents.closeDevTools()
+    }
+  })
+
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      smshSessions.clearAll()
+      syncProtectedWindowGuards()
+    }
+  })
+
   // Only use Vite dev server while unpackaged. Never trust env in installed builds
   // (a leftover VITE_DEV_SERVER_URL would open DevTools and load a dead localhost page).
   const isDev = !app.isPackaged
@@ -735,6 +763,8 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     cleanupAllRecordingSessions()
+    smshSessions.clearAll()
+    destroyParserWindow()
     mainWindow = null
   })
 }
@@ -811,6 +841,8 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   cleanupAllRecordingSessions()
+  smshSessions.clearAll()
+  destroyParserWindow()
 })
 
 handleMainIpc('desktop:open-model', async () => openModelDialog())
@@ -824,7 +856,11 @@ handleMainIpc(
     const password = asBoundedText(payload?.password, 1024)
     if (!filePath) return { ok: false as const, reason: 'Invalid path' }
     if (!password) return { ok: false as const, reason: 'Missing password' }
-    return unlockModelFile(filePath, password, notifyRecentPathsChanged)
+    const result = await unlockModelFile(filePath, password, notifyRecentPathsChanged)
+    if (result.ok) {
+      syncProtectedWindowGuards()
+    }
+    return result
   }
 )
 
@@ -851,12 +887,18 @@ handleMainIpc(
 )
 
 handleMainIpc('desktop:set-content-protection', async (_event, enabled: unknown) => {
-  const on = Boolean(enabled)
+  const on = smshSessions.shouldEnforceContentProtection() ? true : Boolean(enabled)
   try {
     mainWindow?.setContentProtection(on)
   } catch (error) {
     console.warn('[content-protection]', error)
   }
+})
+
+handleMainIpc('desktop:release-protected-session', async (_event, sessionId: string) => {
+  if (typeof sessionId !== 'string' || !sessionId.trim()) return
+  smshSessions.closeSession(sessionId.trim())
+  syncProtectedWindowGuards()
 })
 
 handleMainIpc('desktop:write-clipboard-text', async (_event, text: string) => {
@@ -892,10 +934,9 @@ handleMainIpc(
 
     let validatedImages: RecordingImagesOptions | undefined
     if (payload.format === 'images') {
-      const denied = denyUnlessAllowed(
-        sourcePath || undefined,
-        p => p.allowRecordImages,
-        'permission-denied'
+      const denied = authorizeProtectedAction(
+        payload.protectedSessionId,
+        p => p.allowRecordImages
       )
       if (denied) return { ok: false as const, reason: denied }
 
@@ -905,10 +946,9 @@ handleMainIpc(
       }
       validatedImages = images
     } else {
-      const denied = denyUnlessAllowed(
-        sourcePath || undefined,
-        p => p.allowRecordVideo,
-        'permission-denied'
+      const denied = authorizeProtectedAction(
+        payload.protectedSessionId,
+        p => p.allowRecordVideo
       )
       if (denied) return { ok: false as const, reason: denied }
     }
@@ -1141,10 +1181,9 @@ handleMainIpc(
     if (!rawBytes) {
       return { ok: false as const, reason: 'Invalid recording data.' }
     }
-    const denied = denyUnlessAllowed(
-      sourcePath || undefined,
-      p => p.allowRecordVideo,
-      'permission-denied'
+    const denied = authorizeProtectedAction(
+      payload.protectedSessionId,
+      p => p.allowRecordVideo
     )
     if (denied) return { ok: false as const, reason: denied }
 
@@ -1233,6 +1272,7 @@ handleMainIpc(
       defaultName?: string
       data?: ArrayBuffer
       sourcePath?: string
+      protectedSessionId?: string
       format?: 'glb' | 'gltf'
       dialogTitle?: string
     }
@@ -1242,10 +1282,9 @@ handleMainIpc(
     if (sourcePath === null) {
       return { ok: false as const, reason: 'Invalid source path' }
     }
-    const denied = denyUnlessAllowed(
-      sourcePath || undefined,
-      p => p.allowExport,
-      'permission-denied'
+    const denied = authorizeProtectedAction(
+      payload?.protectedSessionId,
+      p => p.allowExport
     )
     if (denied) return { ok: false as const, reason: denied }
     const defaultName = asDefaultName(payload?.defaultName, 'model')
