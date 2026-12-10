@@ -17,11 +17,11 @@ function readImageSize(image: unknown): { width: number; height: number } | null
   return { width: w, height: h }
 }
 
-function downscaleTextureImage(texture: Texture, maxSize: number) {
+function createDownscaledTexture(texture: Texture, maxSize: number): Texture | null {
   const size = readImageSize(texture.image)
-  if (!size) return
+  if (!size) return null
   const maxDim = Math.max(size.width, size.height)
-  if (maxDim <= maxSize) return
+  if (maxDim <= maxSize) return null
 
   const scale = maxSize / maxDim
   const nextW = Math.max(1, Math.round(size.width * scale))
@@ -30,39 +30,50 @@ function downscaleTextureImage(texture: Texture, maxSize: number) {
   canvas.width = nextW
   canvas.height = nextH
   const ctx = canvas.getContext('2d')
-  if (!ctx) return
+  if (!ctx) return null
 
   try {
     ctx.drawImage(texture.image as CanvasImageSource, 0, 0, nextW, nextH)
-    texture.image = canvas
-    texture.needsUpdate = true
+    // Clone so shared source/inspectRoot textures retain their original resolution.
+    const cloned = texture.clone()
+    cloned.image = canvas
+    cloned.needsUpdate = true
+    return cloned
   } catch {
     /* Compressed / non-drawable sources — leave as-is. */
+    return null
   }
-}
-
-function collectMaterialTextures(material: Material): Texture[] {
-  const textures: Texture[] = []
-  for (const value of Object.values(material)) {
-    if (isTexture(value)) textures.push(value)
-  }
-  return textures
 }
 
 /** Downscale drawable textures on a display scene graph. No-op when maxSize <= 0. */
 export function limitObjectTextures(root: Object3D, maxSize: number) {
   if (!Number.isFinite(maxSize) || maxSize <= 0) return
 
-  const seen = new Set<Texture>()
+  const clonedBySource = new Map<Texture, Texture | null>()
+  const seenMaterials = new Set<Material>()
+
   root.traverse(child => {
     if (!isMeshObject(child)) return
     const materials = Array.isArray(child.material) ? child.material : [child.material]
     for (const material of materials) {
-      if (!material) continue
-      for (const texture of collectMaterialTextures(material)) {
-        if (seen.has(texture)) continue
-        seen.add(texture)
-        downscaleTextureImage(texture, maxSize)
+      if (!material || seenMaterials.has(material)) continue
+      seenMaterials.add(material)
+      let changed = false
+      const slots = material as unknown as Record<string, unknown>
+      for (const [key, value] of Object.entries(slots)) {
+        if (!isTexture(value)) continue
+        let replacement = clonedBySource.get(value)
+        if (replacement === undefined) {
+          replacement = createDownscaledTexture(value, maxSize)
+          clonedBySource.set(value, replacement)
+        }
+        if (replacement) {
+          slots[key] = replacement
+          changed = true
+        }
+      }
+      if (changed) {
+        material.needsUpdate = true
       }
     }
   })

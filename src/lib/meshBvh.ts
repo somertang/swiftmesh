@@ -13,7 +13,7 @@ import {
   disposeBoundsTree,
   MeshBVH,
 } from 'three-mesh-bvh'
-import { isMeshObject } from './isMeshObject'
+import { isMeshObject, isWorldVisible } from './isMeshObject'
 import { hierarchyMeshFromHit } from './viewportPick'
 
 let accelerationInstalled = false
@@ -30,15 +30,6 @@ export function installMeshBvhAcceleration() {
   ;(BufferGeometry.prototype as BufferGeometry & {
     disposeBoundsTree: typeof disposeBoundsTree
   }).disposeBoundsTree = disposeBoundsTree
-}
-
-function isWorldVisible(object: Object3D) {
-  let current: Object3D | null = object
-  while (current) {
-    if (!current.visible) return false
-    current = current.parent
-  }
-  return true
 }
 
 const _box = new Box3()

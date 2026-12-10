@@ -65,16 +65,23 @@ export function parsePermissionsJson(bytes: Uint8Array): ModelPermissions {
   return normalizePermissions(parsed)
 }
 
-/** Returns true when expiresAt is set and is strictly before today's local date. */
+/** Returns true when expiresAt is set and is invalid or strictly before today's local date. */
 export function isPermissionExpired(permissions: ModelPermissions, now = new Date()): boolean {
   if (!permissions.expiresAt) return false
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(permissions.expiresAt)
-  if (!match) return false
+  if (!match) return true
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
-  if (!year || !month || !day) return false
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return true
   const expiry = new Date(year, month - 1, day, 23, 59, 59, 999)
+  if (
+    expiry.getFullYear() !== year ||
+    expiry.getMonth() !== month - 1 ||
+    expiry.getDate() !== day
+  ) {
+    return true
+  }
   return now.getTime() > expiry.getTime()
 }
 

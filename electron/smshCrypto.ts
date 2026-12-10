@@ -1,5 +1,4 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCallback } from 'node:crypto'
-import { promisify } from 'node:util'
 import {
   DEFAULT_SCRYPT,
   SMSH_MODE_ENCRYPTED,
@@ -18,8 +17,6 @@ import {
   serializePermissions,
   type ModelPermissions,
 } from '../src/lib/smsh/permissions'
-
-const scryptAsync = promisify(scryptCallback)
 
 export type EncryptSmshInput = {
   plaintext: Uint8Array
@@ -41,12 +38,23 @@ async function deriveKey(
   params: { N: number; r: number; p: number; maxmem: number }
 ): Promise<Buffer> {
   // Node's default maxmem is 32MB; N=2^17 needs ~134MB.
-  return scryptAsync(password, Buffer.from(salt), 32, {
-    N: params.N,
-    r: params.r,
-    p: params.p,
-    maxmem: params.maxmem,
-  }) as Promise<Buffer>
+  return new Promise((resolve, reject) => {
+    scryptCallback(
+      password,
+      Buffer.from(salt),
+      32,
+      {
+        N: params.N,
+        r: params.r,
+        p: params.p,
+        maxmem: params.maxmem,
+      },
+      (error, derivedKey) => {
+        if (error) reject(error)
+        else resolve(derivedKey)
+      }
+    )
+  })
 }
 
 /** Encrypt plaintext bytes into a complete .smsh file buffer. */
@@ -84,21 +92,33 @@ export async function encryptSmsh(input: EncryptSmshInput): Promise<Uint8Array> 
   return out
 }
 
+export const SMSH_MAX_DECRYPT_MEM = 512 * 1024 * 1024
+
 /** Decrypt a complete .smsh file buffer. Throws on bad password / tampering. */
 export async function decryptSmsh(fileBytes: Uint8Array, password: string): Promise<DecryptSmshResult> {
   const { header, headerByteLength } = decodeHeader(fileBytes)
   if (fileBytes.byteLength < headerByteLength + SMSH_TAG_SIZE) {
     throw new SmshFormatError('Truncated .smsh ciphertext')
   }
-  const permissions = parsePermissionsJson(header.permissionsBytes)
+  let permissions: ModelPermissions
+  try {
+    permissions = parsePermissionsJson(header.permissionsBytes)
+  } catch {
+    throw new SmshFormatError('Invalid .smsh permissions metadata')
+  }
   const ciphertext = fileBytes.subarray(headerByteLength, fileBytes.byteLength - SMSH_TAG_SIZE)
   const tag = fileBytes.subarray(fileBytes.byteLength - SMSH_TAG_SIZE)
+
+  const requiredMem = 256 * header.scryptN * header.scryptR
+  if (!Number.isFinite(requiredMem) || requiredMem > SMSH_MAX_DECRYPT_MEM) {
+    throw new SmshFormatError('Unsupported .smsh scrypt memory cost')
+  }
 
   const key = await deriveKey(password, header.salt, {
     N: header.scryptN,
     r: header.scryptR,
     p: header.scryptP,
-    maxmem: Math.max(DEFAULT_SCRYPT.maxmem, 128 * header.scryptN * header.scryptR),
+    maxmem: Math.max(DEFAULT_SCRYPT.maxmem, requiredMem),
   })
 
   try {

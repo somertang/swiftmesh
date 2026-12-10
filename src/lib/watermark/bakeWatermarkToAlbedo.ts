@@ -166,26 +166,26 @@ function blitTextureToCanvas(
 
   const prevSize = new Vector2()
   renderer.getSize(prevSize)
-  renderer.setSize(width, height, false)
-
   const prevRt = renderer.getRenderTarget()
   const prevAutoClear = renderer.autoClear
   const prevXr = renderer.xr.enabled
-  renderer.xr.enabled = false
-  renderer.autoClear = true
-  renderer.setRenderTarget(rt)
-  renderer.clear()
-  renderer.render(scene, camera)
-  renderer.setRenderTarget(prevRt)
-  renderer.autoClear = prevAutoClear
-  renderer.xr.enabled = prevXr
-
-  const canvas = readTargetToCanvas(renderer, rt, width, height, flipY)
-  renderer.setSize(Math.max(1, prevSize.x) || 4, Math.max(1, prevSize.y) || 4, false)
-  mat.dispose()
-  geo.dispose()
-  rt.dispose()
-  return canvas
+  try {
+    renderer.setSize(width, height, false)
+    renderer.xr.enabled = false
+    renderer.autoClear = true
+    renderer.setRenderTarget(rt)
+    renderer.clear()
+    renderer.render(scene, camera)
+    return readTargetToCanvas(renderer, rt, width, height, flipY)
+  } finally {
+    renderer.setRenderTarget(prevRt)
+    renderer.autoClear = prevAutoClear
+    renderer.xr.enabled = prevXr
+    renderer.setSize(Math.max(1, prevSize.x) || 4, Math.max(1, prevSize.y) || 4, false)
+    mat.dispose()
+    geo.dispose()
+    rt.dispose()
+  }
 }
 
 /**
@@ -336,8 +336,6 @@ function renderWatermarkOverlay(
 
   const prevSize = new Vector2()
   renderer.getSize(prevSize)
-  renderer.setSize(width, height, false)
-
   const prevRt = renderer.getRenderTarget()
   const prevAutoClear = renderer.autoClear
   const prevClearColor = new Color()
@@ -345,23 +343,24 @@ function renderWatermarkOverlay(
   renderer.getClearColor(prevClearColor)
   const prevXr = renderer.xr.enabled
 
-  renderer.xr.enabled = false
-  renderer.autoClear = true
-  renderer.setClearColor(0x000000, 0)
-  renderer.setRenderTarget(rt)
-  renderer.clear()
-  renderer.render(scene, camera)
-  renderer.setRenderTarget(prevRt)
-  renderer.setClearColor(prevClearColor, prevClearAlpha)
-  renderer.autoClear = prevAutoClear
-  renderer.xr.enabled = prevXr
-
-  const canvas = readTargetToCanvas(renderer, rt, width, height, flipY)
-  renderer.setSize(Math.max(1, prevSize.x) || 4, Math.max(1, prevSize.y) || 4, false)
-
-  mat.dispose()
-  rt.dispose()
-  return canvas
+  try {
+    renderer.setSize(width, height, false)
+    renderer.xr.enabled = false
+    renderer.autoClear = true
+    renderer.setClearColor(0x000000, 0)
+    renderer.setRenderTarget(rt)
+    renderer.clear()
+    renderer.render(scene, camera)
+    return readTargetToCanvas(renderer, rt, width, height, flipY)
+  } finally {
+    renderer.setRenderTarget(prevRt)
+    renderer.setClearColor(prevClearColor, prevClearAlpha)
+    renderer.autoClear = prevAutoClear
+    renderer.xr.enabled = prevXr
+    renderer.setSize(Math.max(1, prevSize.x) || 4, Math.max(1, prevSize.y) || 4, false)
+    mat.dispose()
+    rt.dispose()
+  }
 }
 
 function compositeWatermark(
@@ -490,7 +489,9 @@ export function bakeWatermarkToAlbedo(
         baked.premultiplyAlpha = false
         baked.needsUpdate = true
 
+        const prevMap = material.map
         material.map = baked
+        if (prevMap && prevMap !== baked) prevMap.dispose()
         material.color.setRGB(1, 1, 1)
         material.needsUpdate = true
         result.bakedMaps += 1
@@ -499,7 +500,10 @@ export function bakeWatermarkToAlbedo(
     })
   } finally {
     stamp.dispose()
-    if (owned) renderer.dispose()
+    if (owned) {
+      renderer.dispose()
+      renderer.forceContextLoss()
+    }
   }
 
   return result

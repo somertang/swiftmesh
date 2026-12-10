@@ -1,12 +1,10 @@
+import { isAbsoluteModelPath } from './modelTab'
+
 export const SESSION_STORAGE_KEY = 'swiftmesh.session'
 
 export type SessionSnapshot = {
   /** Absolute model paths in open order (tabs with no path are omitted). */
   modelPaths: string[]
-}
-
-function isAbsoluteModelPath(filePath: string): boolean {
-  return /^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith('/') || filePath.startsWith('\\\\')
 }
 
 function isPersistablePath(filePath: string | null | undefined): filePath is string {

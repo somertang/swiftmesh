@@ -3,7 +3,10 @@ import Button from '@mui/material/Button'
 import Dialog from '@mui/material/Dialog'
 import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
+import IconButton from '@mui/material/IconButton'
+import InputAdornment from '@mui/material/InputAdornment'
 import TextField from '@mui/material/TextField'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import { useEffect, useState, type FC, type FormEvent } from 'react'
 import { Icon } from '../icons'
@@ -33,18 +36,23 @@ export const UnlockModelDialog: FC<Props> = ({
 }) => {
   const t = useT()
   const [internalPassword, setInternalPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
 
   const password = controlledPassword ?? internalPassword
   const setPassword = onPasswordChange ?? setInternalPassword
 
   useEffect(() => {
-    if (!open && controlledPassword === undefined) setInternalPassword('')
+    if (!open) {
+      setShowPassword(false)
+      if (controlledPassword === undefined) setInternalPassword('')
+    }
   }, [open, controlledPassword])
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
-    if (!password.trim() || busy) return
-    onSubmit(password)
+    const trimmed = password.trim()
+    if (!trimmed || busy) return
+    onSubmit(trimmed)
   }
 
   return (
@@ -86,12 +94,45 @@ export const UnlockModelDialog: FC<Props> = ({
             autoFocus
             fullWidth
             size="small"
-            type="text"
+            type={showPassword ? 'text' : 'password'}
             label={t('unlock.password')}
             value={password}
             disabled={busy}
             autoComplete="off"
             onChange={event => setPassword(event.target.value)}
+            slotProps={{
+              input: {
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Tooltip
+                      title={showPassword ? t('unlock.hidePassword') : t('unlock.showPassword')}
+                      enterDelay={400}
+                    >
+                      <span>
+                        <IconButton
+                          edge="end"
+                          size="small"
+                          aria-label={
+                            showPassword ? t('unlock.hidePassword') : t('unlock.showPassword')
+                          }
+                          disabled={busy}
+                          onClick={() => setShowPassword(prev => !prev)}
+                        >
+                          <Icon
+                            icon={
+                              showPassword
+                                ? 'material-symbols:visibility-off'
+                                : 'material-symbols:visibility'
+                            }
+                            aria-hidden
+                          />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
+                  </InputAdornment>
+                ),
+              },
+            }}
           />
         </DialogContent>
 

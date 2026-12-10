@@ -27,4 +27,10 @@ describe('isPermissionExpired with preset dates', () => {
     expect(isPermissionExpired(permissions, new Date(2026, 7, 21, 12, 0, 0))).toBe(false)
     expect(isPermissionExpired(permissions, new Date(2026, 7, 22, 0, 0, 1))).toBe(true)
   })
+
+  it('fails closed for malformed or impossible expiry dates', () => {
+    expect(isPermissionExpired({ ...DEFAULT_MODEL_PERMISSIONS, expiresAt: 'not-a-date' })).toBe(true)
+    expect(isPermissionExpired({ ...DEFAULT_MODEL_PERMISSIONS, expiresAt: '2026-02-31' })).toBe(true)
+    expect(isPermissionExpired({ ...DEFAULT_MODEL_PERMISSIONS, expiresAt: '2026-13-01' })).toBe(true)
+  })
 })

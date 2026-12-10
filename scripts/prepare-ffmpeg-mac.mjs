@@ -37,12 +37,27 @@ function curlProxyArgs() {
 function candidateUrls(release, arch) {
   const asset = `https://github.com/eugeneware/ffmpeg-static/releases/download/${release}/ffmpeg-darwin-${arch}.gz`
   const fromEnv = (process.env.FFMPEG_BINARIES_URL || '').replace(/\/$/, '')
+  const allowMirrors = process.env.FFMPEG_NO_MIRROR !== '1' && process.env.CI !== 'true'
   const urls = []
   if (fromEnv) urls.push(`${fromEnv}/${release}/ffmpeg-darwin-${arch}.gz`)
   for (const prefix of MIRROR_PREFIXES) {
+    if (prefix && !allowMirrors) continue
     urls.push(prefix ? `${prefix}${asset}` : asset)
   }
   return [...new Set(urls)]
+}
+
+function isMachOBinary(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return false
+  const magic = buf.readUInt32BE(0)
+  return (
+    magic === 0xfeedface ||
+    magic === 0xcefaedfe ||
+    magic === 0xfeedfacf ||
+    magic === 0xcffaedfe ||
+    magic === 0xcafebabe ||
+    magic === 0xbebafeca
+  )
 }
 
 async function downloadGunzip(url, destPath) {
@@ -70,6 +85,10 @@ async function downloadGunzip(url, destPath) {
   await fs.rm(tmpGz, { force: true })
   if (gunzip.status !== 0) {
     throw new Error(`gunzip failed: ${gunzip.stderr?.toString() || `exit ${gunzip.status}`}`)
+  }
+
+  if (!isMachOBinary(gunzip.stdout)) {
+    throw new Error(`Downloaded binary from ${url} is not a valid Mach-O executable`)
   }
 
   await fs.writeFile(tmpBin, gunzip.stdout, { mode: 0o755 })
@@ -113,7 +132,11 @@ async function ensureArch(release, arch) {
   const errors = []
   for (const url of candidateUrls(release, arch)) {
     try {
-      console.info(`[prepare-ffmpeg-mac] downloading darwin-${arch} from ${url}`)
+      if (!url.startsWith('https://github.com/') && !process.env.FFMPEG_BINARIES_URL) {
+        console.warn(`[prepare-ffmpeg-mac] falling back to third-party mirror: ${url}`)
+      } else {
+        console.info(`[prepare-ffmpeg-mac] downloading darwin-${arch} from ${url}`)
+      }
       await downloadGunzip(url, outPath)
       console.info(`[prepare-ffmpeg-mac] wrote ${path.relative(repoRoot, outPath)}`)
       return

@@ -78,6 +78,8 @@ export type SaveRecordingPayload = {
   quality: RecordingQuality
   /** Absolute directory for silent save; empty / omitted → Save As. */
   outputDir?: string
+  /** Absolute path of the currently open model (for permission checks). */
+  sourcePath?: string
 }
 
 export type SaveRecordingResult =
@@ -209,6 +211,7 @@ export type DesktopApi = {
   finishRecordingSession: (
     payload: FinishRecordingSessionPayload
   ) => Promise<SaveRecordingResult>
+  abortRecordingSession: (sessionId: string) => Promise<void>
   /** Pick a folder for default recording output (null if canceled). */
   chooseRecordingOutputDir: () => Promise<string | null>
   /**

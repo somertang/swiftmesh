@@ -34,24 +34,8 @@ import {
 } from './components/UpdateAvailableDialog'
 import { SceneSettingsPanels } from './components/SceneSettingsPanels'
 import { DEFAULT_CAMERA, type CameraProjection } from './config/cameraDefaults'
-import { ATLAS_MAX_EDGE_DEFAULT, clampAtlasMaxEdge, previewAtlasPack } from './lib/atlasLayout'
-import {
-  buildMultiAxisManifest,
-  buildPitchLevelFromPreview,
-  formatPitchForFilename,
-  stemFromAtlasPath,
-  type PitchLevelSheet,
-} from './lib/multiAxisManifest'
-import { captureFrameSequence } from './lib/recordCanvas'
-import {
-  getRecordingSizePreset,
-  normalizeRecordingQuality,
-  renderScaleForQuality,
-  resolveRecordingCapturePlan,
-  toEvenDimension,
-  resolveRecordingOutputSize,
-  needsExportMask,
-} from './lib/recordingPresets'
+import { useRecordingWorkflow } from './hooks/useRecordingWorkflow'
+import { needsExportMask } from './lib/recordingPresets'
 import {
   cloneRecordingPreferences,
   patchPreferences,
@@ -67,13 +51,13 @@ import type {
   OpenedModel,
   OpenModelResult,
   ModelPermissions,
-  RecordingMode,
   UpdatePromptEvent,
 } from './desktopTypes'
 import { isEncryptedModelFileName, MODEL_FILE_ACCEPT } from './lib/modelSource'
 import { ModelResolveError, modelSourceFromFiles, modelSourceFromOpened } from './lib/resolveModelSource'
 import { resolveDroppedModelFiles } from './lib/resolveDroppedModel'
 import {
+  addTabToFocusedGroup,
   createEmptyTab,
   createInitialTabState,
   DEFAULT_SECONDS_PER_REV,
@@ -83,6 +67,7 @@ import {
   getGroup,
   getGroupTabs,
   canRevealModelPath,
+  normalizeIdentityPath,
   openErrorInTabs,
   openModelInTabs,
   patchActiveTab,
@@ -99,7 +84,7 @@ import {
   type ModelTab,
   type TabState,
 } from './lib/modelTab'
-import { cameraForRecording, withCameraProjection } from './lib/cameraFocus'
+import { withCameraProjection } from './lib/cameraFocus'
 import type { WatermarkConfig } from './lib/watermark'
 import logoUrl from './assets/logo.png'
 import { Icon } from './icons'
@@ -160,7 +145,6 @@ export default function App() {
 
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({})
   const captureHandleRefs = useRef<Record<string, { current: CaptureHandle | null }>>({})
-  const abortRef = useRef({ aborted: false })
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const tabStateRef = useRef(tabState)
   tabStateRef.current = tabState
@@ -210,6 +194,19 @@ export default function App() {
     },
     []
   )
+
+  useEffect(() => {
+    const activeGroupIds = new Set(tabState.groups.map(group => group.id))
+    for (const key of Object.keys(canvasRefs.current)) {
+      if (!activeGroupIds.has(key)) delete canvasRefs.current[key]
+    }
+    for (const key of Object.keys(captureHandleRefs.current)) {
+      if (!activeGroupIds.has(key)) delete captureHandleRefs.current[key]
+    }
+    for (const key of Object.keys(driveRefs.current)) {
+      if (!activeGroupIds.has(key)) delete driveRefs.current[key]
+    }
+  }, [tabState.groups])
 
   useEffect(() => {
     return () => {
@@ -409,10 +406,9 @@ export default function App() {
   const reloadModelPath = useCallback(
     async (filePath: string) => {
       if (!window.desktop?.readModelPath || !autoReloadRef.current) return
-      const normalize = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-      const target = normalize(filePath)
+      const target = normalizeIdentityPath(filePath)
       const tab = tabStateRef.current.tabs.find(
-        candidate => candidate.model?.path && normalize(candidate.model.path) === target
+        candidate => candidate.model?.path && normalizeIdentityPath(candidate.model.path) === target
       )
       if (!tab || tab.recording || tab.exporting) return
       try {
@@ -542,7 +538,7 @@ export default function App() {
     return window.desktop.onAddWatermarkRequest(() => {
       if (!tabStateRef.current) return
       const focused = getActiveTab(tabStateRef.current)
-      if (!focused?.model) return
+      if (!focused?.model || focused.permissions?.allowExport === false) return
       if (tabStateRef.current.tabs.some(tab => tab.recording || tab.exporting)) return
       setWatermarkOpen(true)
     })
@@ -679,20 +675,7 @@ export default function App() {
 
   const addTab = useCallback((groupId: string) => {
     if (recording || exporting) return
-    const tab = createEmptyTab()
-    setTabState(prev => {
-      const group = getGroup(prev, groupId)
-      return {
-        ...prev,
-        focusedGroupId: group.id,
-        tabs: [...prev.tabs, tab],
-        groups: prev.groups.map(candidate =>
-          candidate.id === group.id
-            ? { ...candidate, tabIds: [...candidate.tabIds, tab.id], activeTabId: tab.id }
-            : candidate
-        ),
-      }
-    })
+    setTabState(prev => addTabToFocusedGroup(focusGroup(prev, groupId)))
     canvasRefs.current[groupId] = null
   }, [recording, exporting])
 
@@ -870,389 +853,16 @@ export default function App() {
     [recording, exporting]
   )
 
-  const startRecording = async (groupId: string, mode?: RecordingMode) => {
-    setTabState(prev => focusGroup(prev, groupId))
-    const state = focusGroup(tabStateRef.current, groupId)
-    const tab = getActiveTab(state, groupId)
-    const recordingMode = mode ?? tab.recordingMode
-    const patchRecordingTab = (patch: Partial<ModelTab>) => {
-      setTabState(prev => patchTab(prev, tab.id, patch))
-    }
-
-    if (mode && mode !== tab.recordingMode) {
-      patchRecordingTab({ recordingMode: mode })
-    }
-
-    patchRecordingTab({ error: null })
-    const canvas = canvasRefs.current[groupId]
-    if (!canvas || !tab.model) {
-      patchRecordingTab({ error: t('error.loadBeforeRecord') })
-      return
-    }
-    const captureHandle = captureHandleRefs.current[groupId]?.current
-    if (!captureHandle) {
-      patchRecordingTab({ error: t('error.sceneNotReady') })
-      return
-    }
-
-    if (!window.desktop) {
-      patchRecordingTab({ error: t('error.desktopUnavailable') })
-      return
-    }
-
-    const rec = cloneRecordingPreferences(recordingPrefsRef.current)
-
-    if (recordingMode === 'images' && !rec.exportSequence && !rec.exportAtlas) {
-      patchRecordingTab({ error: t('record.imagesNeedOutput') })
-      return
-    }
-
-    const stem = tab.model.label || 'model'
-    const isImages = recordingMode === 'images'
-    const exportMask =
-      isImages &&
-      needsExportMask({
-        imageFormat: rec.imageFormat,
-        exportBackground: rec.exportBackground,
-        jpegNoBgMode: rec.jpegNoBgMode,
-      })
-    const multiAxis = isImages && rec.multiAxisEnabled
-    const pitchAngles = multiAxis
-      ? rec.pitchAngles.length > 0
-        ? rec.pitchAngles
-        : [-15, 0, 25, 50, 75]
-      : [0]
-    if (multiAxis && pitchAngles.length === 0) {
-      patchRecordingTab({ error: t('record.pitchAngles.invalid') })
-      return
-    }
-
-    const quality = normalizeRecordingQuality(
-      isImages ? rec.imageCaptureQuality : rec.videoQuality
-    )
-    const sizeId = isImages ? rec.imageSizeId : rec.videoSizeId
-    const { totalFrames, encodeFps } = resolveRecordingCapturePlan({
-      mode: recordingMode,
-      frameCount: rec.frameCount,
-      secondsPerRevolution: rec.secondsPerRevolution,
-      recordingFps: rec.recordingFps,
-    })
-    const fps = encodeFps
-    const sizePreset = getRecordingSizePreset(sizeId)
-    const customSize = isImages
-      ? { width: rec.imageCustomWidth, height: rec.imageCustomHeight }
-      : { width: rec.videoCustomWidth, height: rec.videoCustomHeight }
-    const outputSize = resolveRecordingOutputSize(canvas, sizePreset, customSize)
-    const atlasMaxEdge = clampAtlasMaxEdge(rec.atlasMaxEdge, ATLAS_MAX_EDGE_DEFAULT)
-    const requestedScale =
-      sizePreset.width != null && sizePreset.width >= 3840 && quality !== 'standard'
-        ? 1
-        : sizeId === 'custom' && outputSize.width >= 3840 && quality !== 'standard'
-          ? 1
-          : renderScaleForQuality(quality)
-    let plannedCapture = captureHandle.planCapture(outputSize, requestedScale)
-
-    const runPreflight = async (): Promise<void> => {
-      const rotations = [0, Math.PI / 6]
-      for (const rotationY of rotations) {
-        await captureHandle.captureFrame(rotationY, plannedCapture.outputSize, plannedCapture.renderScale)
-        if (exportMask && captureHandle.captureMaskFrame) {
-          await captureHandle.captureMaskFrame(
-            rotationY,
-            plannedCapture.outputSize,
-            plannedCapture.renderScale
-          )
-        }
-      }
-    }
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await runPreflight()
-        break
-      } catch (error) {
-        if (attempt === 2) {
-          const reason = error instanceof Error ? error.message : String(error)
-          patchRecordingTab({ error: `${t('error.recordingPreflightFailed')}: ${reason}` })
-          return
-        }
-
-        const degradedSize = {
-          width: toEvenDimension(Math.max(2, Math.floor(plannedCapture.outputSize.width * 0.85))),
-          height: toEvenDimension(Math.max(2, Math.floor(plannedCapture.outputSize.height * 0.85))),
-        }
-        const degradedScale = Math.max(1, plannedCapture.renderScale - 0.5)
-        const nextPlan = captureHandle.planCapture(degradedSize, degradedScale)
-        const unchanged =
-          nextPlan.renderScale === plannedCapture.renderScale &&
-          nextPlan.outputSize.width === plannedCapture.outputSize.width &&
-          nextPlan.outputSize.height === plannedCapture.outputSize.height
-        if (unchanged) {
-          const reason = error instanceof Error ? error.message : String(error)
-          patchRecordingTab({ error: `${t('error.recordingPreflightFailed')}: ${reason}` })
-          return
-        }
-        plannedCapture = {
-          ...nextPlan,
-          adjusted: true,
-          reason: nextPlan.reason ?? t('error.recordingAutoAdjusted'),
-        }
-      }
-    }
-
-    if (plannedCapture.adjusted) {
-      patchRecordingTab({
-        error: plannedCapture.reason ?? t('error.recordingAutoAdjusted'),
-      })
-    }
-
-    const waitForCameraApply = () =>
-      new Promise<void>(resolve => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            window.setTimeout(resolve, 50)
-          })
-        })
-      })
-
-    const baseName = `${stem}-turntable_${sizeId}_${quality}`
-    let outputDir = isImages ? rec.imageOutputDir : rec.videoOutputDir
-    let batchStem = baseName
-    const savedCamera = { ...tab.camera }
-    const captureCamera = cameraForRecording(savedCamera, rec.recordProjection)
-    const overrideProjection = captureCamera.projection !== savedCamera.projection
-    const pitchLevels: PitchLevelSheet[] = []
-    let lastSavedPath = ''
-    let allocatedBaseStem = baseName
-
-    if (multiAxis && isImages && !outputDir.trim()) {
-      const picked = await window.desktop.pickImagesOutputBase({ defaultName: baseName })
-      if (!picked) return
-      outputDir = picked.dir
-      batchStem = picked.stem
-      allocatedBaseStem = picked.stem
-    }
-
-    const abort = { aborted: false }
-    abortRef.current = abort
-
-    const pitchesToRun = multiAxis ? pitchAngles : [null as number | null]
-    const totalCaptureFrames = totalFrames * pitchesToRun.length
-
-    if (overrideProjection) {
-      // Swap while recording is still false so CameraRig applies the pose.
-      patchRecordingTab({ camera: captureCamera })
-      await waitForCameraApply()
-    }
-
-    patchRecordingTab({
-      recording: true,
-      recordingJob: rec,
-      progressRad: 0,
-      exportPhase: { kind: 'capturing', done: 0, total: totalCaptureFrames },
-    })
-
-    // CaptureBridge's useLayoutEffect replaces captureRef.current with a brand-new
-    // object whenever capture-affecting props (e.g. captureNeedsAlpha) change. The
-    // `captureHandle` snapshot taken above (before recording:true) can go stale —
-    // always re-read the live handle before using it so the alpha-aware
-    // captureFrame closure is used.
-    let liveCaptureHandle = captureHandle
-
-    try {
-      // Wait for ViewerScene to apply noExportBackground + refresh CaptureBridge (useLayoutEffect).
-      await waitForCameraApply()
-      liveCaptureHandle = captureHandleRefs.current[groupId]?.current ?? liveCaptureHandle
-
-      let globalDone = 0
-
-      for (let pitchIndex = 0; pitchIndex < pitchesToRun.length; pitchIndex++) {
-        if (abort.aborted) throw new Error(t('error.noFrames'))
-
-        const pitch = pitchesToRun[pitchIndex]
-        if (multiAxis && pitch != null) {
-          // Bypass panel sync freeze during recording — write elevation to live camera.
-          liveCaptureHandle.setOrbitElevationDegrees(pitch, captureCamera)
-          await waitForCameraApply()
-          liveCaptureHandle = captureHandleRefs.current[groupId]?.current ?? liveCaptureHandle
-        }
-
-        const defaultName =
-          multiAxis && pitch != null
-            ? `${batchStem}_pitch${formatPitchForFilename(pitch)}`
-            : baseName
-
-        const sessionRes = await window.desktop.startRecordingSession({
-          defaultName,
-          format: isImages ? 'images' : rec.videoExportFormat,
-          quality,
-          fps,
-          sourcePath: tab.model?.path ?? undefined,
-          images: isImages
-            ? {
-                exportSequence: rec.exportSequence,
-                exportAtlas: rec.exportAtlas,
-                exportBackground: rec.exportBackground,
-                jpegNoBgMode: rec.jpegNoBgMode,
-                imageFlattenColor: rec.imageFlattenColor,
-                imageFormat: rec.imageFormat,
-                imageQuality: rec.imageQuality,
-                sequencePackage: rec.sequencePackage,
-                atlasPackMode: rec.atlasPackMode,
-                atlasMaxEdge,
-              }
-            : undefined,
-        })
-        if (!sessionRes.ok) {
-          patchRecordingTab({ error: sessionRes.reason })
-          return
-        }
-
-        const frameCount = await captureFrameSequence({
-          captureHandle: liveCaptureHandle,
-          totalFrames,
-          outputSize: plannedCapture.outputSize,
-          renderScale: plannedCapture.renderScale,
-          signal: abort,
-          exportMask,
-          fps,
-          onFrame: (index, pngData, maskData) =>
-            window.desktop!.appendRecordingFrame({
-              sessionId: sessionRes.sessionId,
-              index,
-              data: pngData,
-              maskData,
-            }),
-          onProgress: done => {
-            const overall = globalDone + done
-            setTabState(prev =>
-              patchTab(prev, tab.id, {
-                progressRad: (overall / totalCaptureFrames) * Math.PI * 2,
-                exportPhase: { kind: 'capturing', done: overall, total: totalCaptureFrames },
-              })
-            )
-          },
-        })
-
-        if (abort.aborted || frameCount <= 0) {
-          throw new Error(t('error.noFrames'))
-        }
-
-        globalDone += frameCount
-
-        patchRecordingTab({
-          recording: false,
-          exporting: true,
-          exportPhase: { kind: 'encoding', stage: t('error.encodingStarting'), percent: 0 },
-        })
-
-        const result = await window.desktop.finishRecordingSession({
-          sessionId: sessionRes.sessionId,
-          frameCount,
-          fps,
-          outputDir,
-        })
-
-        if (!result.ok) {
-          if (result.reason !== 'canceled') {
-            patchRecordingTab({ error: result.reason || t('error.saveRecording') })
-          }
-          return
-        }
-
-        lastSavedPath = result.path
-        if (multiAxis && pitch != null && rec.exportAtlas) {
-          const atlasPath =
-            result.paths.find(p => /_atlas_\d+\.(png|jpe?g|webp)$/i.test(p)) ?? result.path
-          const allocatedStem = stemFromAtlasPath(atlasPath) ?? defaultName
-          const pitchTag = `_pitch${formatPitchForFilename(pitch)}`
-          if (allocatedStem.endsWith(pitchTag)) {
-            allocatedBaseStem = allocatedStem.slice(0, -pitchTag.length)
-          }
-          const packPreview = previewAtlasPack({
-            tileW: plannedCapture.outputSize.width,
-            tileH: plannedCapture.outputSize.height,
-            frameCount: totalFrames,
-            packMode: rec.atlasPackMode,
-            maxEdge: atlasMaxEdge,
-          })
-          pitchLevels.push(
-            buildPitchLevelFromPreview(
-              pitch,
-              allocatedStem,
-              rec.imageFormat,
-              packPreview,
-              totalFrames
-            )
-          )
-        }
-
-        if (pitchIndex < pitchesToRun.length - 1) {
-          patchRecordingTab({
-            recording: true,
-            exporting: false,
-            exportPhase: {
-              kind: 'capturing',
-              done: globalDone,
-              total: totalCaptureFrames,
-            },
-          })
-        }
-      }
-
-      if (multiAxis && rec.exportAtlas && pitchLevels.length > 0) {
-        const manifest = buildMultiAxisManifest({
-          baseStem: allocatedBaseStem,
-          pitchAngles,
-          levels: pitchLevels,
-          yawColumns: totalFrames,
-          sourceWidth: plannedCapture.outputSize.width,
-          sourceHeight: plannedCapture.outputSize.height,
-          imageFormat: rec.imageFormat,
-          atlasMaxEdge,
-        })
-        const manifestDir =
-          outputDir.trim() ||
-          (lastSavedPath.includes('/') || lastSavedPath.includes('\\')
-            ? lastSavedPath.replace(/[/\\][^/\\]+$/, '')
-            : '')
-        if (manifestDir && window.desktop.writeRecordingManifest) {
-          const manifestRes = await window.desktop.writeRecordingManifest({
-            outputDir: manifestDir,
-            fileName: `${allocatedBaseStem}_multiaxis.json`,
-            json: JSON.stringify(manifest, null, 2),
-          })
-          if (manifestRes.ok) {
-            lastSavedPath = manifestRes.path
-          }
-        }
-      }
-
-      if (lastSavedPath) {
-        pushFileSavedToast(lastSavedPath, 'record.savedTitle', 12000)
-      }
-    } catch (err) {
-      patchRecordingTab({ error: err instanceof Error ? err.message : t('error.recordingFailed') })
-    } finally {
-      if (multiAxis && !overrideProjection) {
-        liveCaptureHandle.applyCameraPose(savedCamera)
-      }
-      patchRecordingTab({
-        recording: false,
-        exporting: false,
-        recordingJob: null,
-        exportPhase: { kind: 'idle' },
-        progressRad: 0,
-        camera: savedCamera,
-      })
-    }
-  }
-
-  const stopRecording = () => {
-    if (!recording || exporting) return
-    if (!window.confirm(t('record.stopConfirm'))) return
-    abortRef.current.aborted = true
-  }
+  const { startRecording, stopRecording } = useRecordingWorkflow({
+    tabStateRef,
+    setTabState,
+    canvasRefs,
+    captureHandleRefs,
+    recordingPrefsRef,
+    recording,
+    exporting,
+    pushFileSavedToast,
+  })
 
   const onDragOver = (event: DragEvent) => {
     event.preventDefault()
@@ -1290,7 +900,8 @@ export default function App() {
     !encryptSourcePath ||
     !canRevealModelPath(encryptSourcePath) ||
     isEncryptedModelFileName(encryptSourcePath)
-  const watermarkDisabled = !activeTab.model || sessionLocked
+  const watermarkDisabled =
+    !activeTab.model || sessionLocked || activeTab.permissions?.allowExport === false
 
   const getRecordBlocked = (tab: ModelTab) => {
     const perms = tab.permissions
@@ -1619,6 +1230,7 @@ export default function App() {
                         setWatermarkPreview(null)
                       }}
                       currentModel={groupTab.model}
+                      allowExport={groupTab.permissions?.allowExport !== false}
                       onPreviewConfigChange={setWatermarkPreview}
                       onFileSavedToast={(path, skippedTextures) =>
                         pushFileSavedToast(

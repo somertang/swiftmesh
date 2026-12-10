@@ -5,27 +5,8 @@ import {
   type Object3D,
   type BufferGeometry,
 } from 'three'
-import { isMeshObject } from './isMeshObject'
-
-const TEXTURE_SLOTS = [
-  'map',
-  'emissiveMap',
-  'roughnessMap',
-  'metalnessMap',
-  'aoMap',
-  'normalMap',
-  'displacementMap',
-  'alphaMap',
-  'envMap',
-  'lightMap',
-  'bumpMap',
-  'specularMap',
-  'sheenColorMap',
-  'sheenRoughnessMap',
-  'clearcoatMap',
-  'clearcoatRoughnessMap',
-  'clearcoatNormalMap',
-] as const
+import { geometryTriangleCount, isMeshObject } from './isMeshObject'
+import { TEXTURE_KEYS } from './textureSlots'
 
 export type TextureInspectItem = {
   id: string
@@ -152,7 +133,11 @@ export function downloadTexturePng(texture: Texture, filename: string) {
   }
 }
 
-export function extractTextures(root: Object3D): TextureInspectItem[] {
+export function extractTextures(
+  root: Object3D,
+  options: { includePreviews?: boolean } = {}
+): TextureInspectItem[] {
+  const includePreviews = options.includePreviews !== false
   const byUuid = new Map<
     string,
     {
@@ -168,7 +153,7 @@ export function extractTextures(root: Object3D): TextureInspectItem[] {
     const materials = Array.isArray(child.material) ? child.material : [child.material]
     materials.forEach((material, materialIndex) => {
       if (!material) return
-      for (const slot of TEXTURE_SLOTS) {
+      for (const slot of TEXTURE_KEYS) {
         const value = (material as Material & Record<string, unknown>)[slot]
         if (!(value instanceof Texture)) continue
         const entry = byUuid.get(value.uuid) ?? {
@@ -195,7 +180,7 @@ export function extractTextures(root: Object3D): TextureInspectItem[] {
       slots: [...entry.slots],
       meshNames: [...entry.meshNames],
       materialNames: [...entry.materialNames],
-      previewUrl: createTexturePreviewUrl(entry.texture),
+      previewUrl: includePreviews ? createTexturePreviewUrl(entry.texture) : null,
       texture: entry.texture,
     }
   })
@@ -230,7 +215,7 @@ export function extractMaterials(root: Object3D): MaterialInspectItem[] {
   })
 
   return [...byUuid.entries()].map(([id, entry], index) => {
-    const mapSlots = TEXTURE_SLOTS.filter(slot => {
+    const mapSlots = TEXTURE_KEYS.filter(slot => {
       const value = (entry.material as Material & Record<string, unknown>)[slot]
       return value instanceof Texture
     })
@@ -246,13 +231,6 @@ export function extractMaterials(root: Object3D): MaterialInspectItem[] {
       mapSlots,
     }
   })
-}
-
-function triangleCount(geometry: BufferGeometry) {
-  const index = geometry.index
-  if (index) return Math.floor(index.count / 3)
-  const position = geometry.getAttribute('position')
-  return position ? Math.floor(position.count / 3) : 0
 }
 
 export function extractGeometries(root: Object3D): GeometryInspectItem[] {
@@ -287,7 +265,7 @@ export function extractGeometries(root: Object3D): GeometryInspectItem[] {
         id,
         name: entry.geometry.name?.trim() || `Geometry ${index + 1}`,
         vertexCount: position?.count ?? 0,
-        triangleCount: triangleCount(entry.geometry),
+        triangleCount: geometryTriangleCount(entry.geometry),
         attributes: Object.keys(entry.geometry.attributes),
         meshNames: [...entry.meshNames],
         meshIds: [...entry.meshIds],
@@ -338,7 +316,7 @@ export function extractSceneInfo(
 ): SceneInfoStats {
   const materialSource = inspectRoot ?? displayRoot
   const materials = extractMaterials(materialSource)
-  const textures = extractTextures(materialSource)
+  const textures = extractTextures(materialSource, { includePreviews: false })
   const geometries = extractGeometries(displayRoot)
 
   let meshCount = 0
@@ -353,7 +331,7 @@ export function extractSceneInfo(
     const geometry = child.geometry as BufferGeometry
     const position = geometry.getAttribute('position')
     vertexCount += position?.count ?? 0
-    triangleTotal += triangleCount(geometry)
+    triangleTotal += geometryTriangleCount(geometry)
   })
 
   return {

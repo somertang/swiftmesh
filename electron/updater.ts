@@ -1,4 +1,5 @@
 import { app, type BrowserWindow } from 'electron'
+import type { AppUpdater } from 'electron-updater'
 import fs from 'node:fs'
 import path from 'node:path'
 import { translate, type Locale, type MessageKey } from '../src/i18n/messages'
@@ -8,15 +9,7 @@ import type {
   UpdateStatus,
 } from '../src/desktopTypes'
 
-type AutoUpdater = {
-  autoDownload: boolean
-  autoInstallOnAppQuit: boolean
-  setFeedURL: (options: Record<string, unknown>) => void
-  checkForUpdates: () => Promise<unknown>
-  downloadUpdate: () => Promise<unknown>
-  quitAndInstall: (isSilent?: boolean, isForceRunAfter?: boolean) => void
-  on: (event: string, listener: (...args: any[]) => void) => void
-}
+type AutoUpdater = AppUpdater
 
 type UpdateInfoLike = {
   version?: string
@@ -171,7 +164,7 @@ async function loadAutoUpdater(): Promise<AutoUpdater | null> {
   if (autoUpdater) return autoUpdater
   if (!app.isPackaged) return null
   try {
-    const mod = (await import('electron-updater')) as {
+    const mod = (await import('electron-updater')) as unknown as {
       autoUpdater?: AutoUpdater
       default?: { autoUpdater?: AutoUpdater } | AutoUpdater
     }

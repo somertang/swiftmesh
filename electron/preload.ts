@@ -62,6 +62,9 @@ const desktop: DesktopApi = {
   finishRecordingSession: (payload: FinishRecordingSessionPayload): Promise<SaveRecordingResult> =>
     ipcRenderer.invoke('desktop:finish-recording-session', payload),
 
+  abortRecordingSession: (sessionId: string): Promise<void> =>
+    ipcRenderer.invoke('desktop:abort-recording-session', sessionId),
+
   chooseRecordingOutputDir: (): Promise<string | null> =>
     ipcRenderer.invoke('desktop:choose-recording-output-dir'),
 

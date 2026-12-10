@@ -6,6 +6,7 @@ import {
   type Texture,
 } from 'three'
 import { isMeshObject } from './isMeshObject'
+import { TEXTURE_KEYS } from './textureSlots'
 
 export type ShadingMode = 'wireframe' | 'solid' | 'material'
 
@@ -13,29 +14,6 @@ export const DEFAULT_SHADING_MODE: ShadingMode = 'material'
 
 /** Blender-like wireframe line color (unselected). */
 export const WIREFRAME_LINE_COLOR = 0x000000
-
-const TEXTURE_KEYS = [
-  'map',
-  'normalMap',
-  'roughnessMap',
-  'metalnessMap',
-  'aoMap',
-  'emissiveMap',
-  'bumpMap',
-  'displacementMap',
-  'alphaMap',
-  'lightMap',
-  'specularMap',
-  'clearcoatMap',
-  'clearcoatNormalMap',
-  'clearcoatRoughnessMap',
-  'sheenColorMap',
-  'sheenRoughnessMap',
-  'transmissionMap',
-  'thicknessMap',
-  'specularIntensityMap',
-  'specularColorMap',
-] as const
 
 type MeshShadingData = {
   originals: Material | Material[]

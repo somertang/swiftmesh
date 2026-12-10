@@ -27,6 +27,7 @@ import {
   type ConvertTargetFormat,
 } from '../lib/convert'
 import { basenameOf, stemFromName } from '../lib/modelSource'
+import { disposeObject3DResources } from '../lib/disposeObject3D'
 import { resolveDroppedModelFiles } from '../lib/resolveDroppedModel'
 import { ModelResolveError, modelSourceFromOpened, openedModelFromFiles } from '../lib/resolveModelSource'
 import { LoadingButton } from './LoadingButton'
@@ -172,31 +173,36 @@ export const ConvertFormatDialog: FC<Props> = ({
     if (!opened || !target || !window.desktop?.saveModelFile || busy) return
     setBusy(true)
     setError(null)
-    let source = modelSourceFromOpened(opened)
+    const source = modelSourceFromOpened(opened)
     try {
       setStage(t('convert.stageLoad'))
       const root = await loadModelSourceToObject3D(source)
-      setStage(t('convert.stageExport'))
-      const exported = await exportObjectAsGltf(root, { binary: target === 'glb' })
-      setStage(t('convert.stageSave'))
-      const saved = await window.desktop.saveModelFile({
-        defaultName: `${stemFromName(opened.name)}.${target}`,
-        data: exported.data,
-        format: target,
-        dialogTitle: t('convert.saveDialogTitle'),
-      })
-      if (!saved.ok) {
-        if (saved.reason === 'canceled') {
-          setStage(null)
+      try {
+        setStage(t('convert.stageExport'))
+        const exported = await exportObjectAsGltf(root, { binary: target === 'glb' })
+        setStage(t('convert.stageSave'))
+        const saved = await window.desktop.saveModelFile({
+          defaultName: `${stemFromName(opened.name)}.${target}`,
+          data: exported.data,
+          sourcePath: opened.path ?? undefined,
+          format: target,
+          dialogTitle: t('convert.saveDialogTitle'),
+        })
+        if (!saved.ok) {
+          if (saved.reason === 'canceled') {
+            setStage(null)
+            return
+          }
+          setError(t('convert.saveFailed', { reason: saved.reason }))
           return
         }
-        setError(t('convert.saveFailed', { reason: saved.reason }))
-        return
-      }
-      onClose()
-      onFileSavedToast(saved.path, exported.skippedTextures)
-      if (openAfter) {
-        onOpenResultPath(saved.path)
+        onClose()
+        onFileSavedToast(saved.path, exported.skippedTextures)
+        if (openAfter) {
+          onOpenResultPath(saved.path)
+        }
+      } finally {
+        disposeObject3DResources(root, { geometries: true, materials: true, textures: true })
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('convert.failed'))

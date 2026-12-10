@@ -1,6 +1,7 @@
-import { type AnimationClip, type Object3D } from 'three'
+import { type AnimationClip, type Material, type Object3D } from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js'
+import { isMeshObject } from '../isMeshObject'
 import {
   sanitizeTexturesForGltfExport,
   waitForObjectTextures,
@@ -33,11 +34,34 @@ function collectAnimations(root: Object3D): AnimationClip[] {
   return root.animations.slice()
 }
 
+function cloneMaterialsPreservingSharing(root: Object3D): Material[] {
+  const clonedBySource = new Map<Material, Material>()
+  const cloneMaterial = (mat: Material): Material => {
+    const existing = clonedBySource.get(mat)
+    if (existing) return existing
+    const cloned = mat.clone()
+    clonedBySource.set(mat, cloned)
+    return cloned
+  }
+
+  root.traverse(object => {
+    if (!isMeshObject(object)) return
+    if (Array.isArray(object.material)) {
+      object.material = object.material.map(m => (m ? cloneMaterial(m) : m))
+    } else if (object.material) {
+      object.material = cloneMaterial(object.material)
+    }
+  })
+
+  return [...clonedBySource.values()]
+}
+
 /**
  * Export a scene graph as glTF. With `binary: false` and embedded images,
  * the result is a single self-contained `.gltf` file (data URIs, no sidecars).
  *
- * Uses SkeletonUtils.clone so SkinnedMesh / Bone graphs stay valid after export.
+ * Uses SkeletonUtils.clone so SkinnedMesh / Bone graphs stay valid after export,
+ * and clones materials so texture sanitization never mutates the live scene.
  * Waits for textures to finish loading so FBX embedded images are not stripped early.
  */
 export async function exportObjectAsGltf(
@@ -53,23 +77,30 @@ export async function exportObjectAsGltf(
     clone.animations = root.animations.map(clip => clip.clone())
   }
 
-  stripRuntimeUserData(clone)
-  const skippedTextures = sanitizeTexturesForGltfExport(clone)
-  clone.updateMatrixWorld(true)
+  const clonedMaterials = cloneMaterialsPreservingSharing(clone)
+  try {
+    stripRuntimeUserData(clone)
+    const skippedTextures = sanitizeTexturesForGltfExport(clone)
+    clone.updateMatrixWorld(true)
 
-  const animations = collectAnimations(clone)
-  const exporter = new GLTFExporter()
-  const result = await exporter.parseAsync(clone, {
-    binary: options.binary,
-    onlyVisible: false,
-    embedImages: true,
-    ...(animations.length > 0 ? { animations } : {}),
-  })
-  if (result instanceof ArrayBuffer) {
-    return { data: result, skippedTextures }
+    const animations = collectAnimations(clone)
+    const exporter = new GLTFExporter()
+    const result = await exporter.parseAsync(clone, {
+      binary: options.binary,
+      onlyVisible: false,
+      embedImages: true,
+      ...(animations.length > 0 ? { animations } : {}),
+    })
+    if (result instanceof ArrayBuffer) {
+      return { data: result, skippedTextures }
+    }
+    const json = JSON.stringify(result)
+    return { data: new TextEncoder().encode(json).buffer, skippedTextures }
+  } finally {
+    for (const mat of clonedMaterials) {
+      mat.dispose()
+    }
   }
-  const json = JSON.stringify(result)
-  return { data: new TextEncoder().encode(json).buffer, skippedTextures }
 }
 
 export async function exportObjectAsGlb(root: Object3D): Promise<ExportGltfResult> {

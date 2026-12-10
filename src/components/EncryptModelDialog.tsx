@@ -72,6 +72,7 @@ export const EncryptModelDialog: FC<Props> = ({
   const [password, setPassword] = useState('')
   const [passwordCopied, setPasswordCopied] = useState(false)
   const [passwordCustom, setPasswordCustom] = useState(false)
+  const [showCustomPassword, setShowCustomPassword] = useState(false)
   const [expiryMode, setExpiryMode] = useState<ExpiryMode>('permanent')
   const [customExpiresAt, setCustomExpiresAt] = useState<string | null>(null)
   const [permissions, setPermissions] = useState<ModelPermissions>({
@@ -108,6 +109,7 @@ export const EncryptModelDialog: FC<Props> = ({
       setPassword(generateGroupedPassword())
       setPasswordCopied(false)
       setPasswordCustom(false)
+      setShowCustomPassword(false)
       setExpiryMode('permanent')
       setCustomExpiresAt(null)
       setPermissions({ ...DEFAULT_MODEL_PERMISSIONS })
@@ -125,10 +127,14 @@ export const EncryptModelDialog: FC<Props> = ({
   }
 
   const handleCopy = () => {
-    if (!password || !window.desktop?.writeClipboardText) return
-    void window.desktop.writeClipboardText(password).then(() => {
-      setPasswordCopied(true)
-    })
+    const trimmed = password.trim()
+    if (!trimmed || !window.desktop?.writeClipboardText) return
+    void window.desktop
+      .writeClipboardText(trimmed)
+      .then(() => {
+        setPasswordCopied(true)
+      })
+      .catch(() => undefined)
   }
 
   const handlePasswordChange = (value: string) => {
@@ -142,7 +148,7 @@ export const EncryptModelDialog: FC<Props> = ({
     const watermark = permissions.watermark?.trim() || null
     const expiresAt = resolveExpiresAt(expiryMode, customExpiresAt)
     onSubmit({
-      password,
+      password: password.trim(),
       permissions: {
         ...permissions,
         watermark,
@@ -200,7 +206,7 @@ export const EncryptModelDialog: FC<Props> = ({
                 autoFocus
                 fullWidth
                 size="small"
-                type="text"
+                type={showCustomPassword ? 'text' : 'password'}
                 label={t('encrypt.passwordCustom')}
                 value={password}
                 disabled={busy}
@@ -214,6 +220,37 @@ export const EncryptModelDialog: FC<Props> = ({
                   input: {
                     endAdornment: (
                       <InputAdornment position="end">
+                        <Tooltip
+                          title={
+                            showCustomPassword
+                              ? t('unlock.hidePassword')
+                              : t('unlock.showPassword')
+                          }
+                          enterDelay={400}
+                        >
+                          <span>
+                            <IconButton
+                              edge="end"
+                              size="small"
+                              aria-label={
+                                showCustomPassword
+                                  ? t('unlock.hidePassword')
+                                  : t('unlock.showPassword')
+                              }
+                              disabled={busy}
+                              onClick={() => setShowCustomPassword(prev => !prev)}
+                            >
+                              <Icon
+                                icon={
+                                  showCustomPassword
+                                    ? 'material-symbols:visibility-off'
+                                    : 'material-symbols:visibility'
+                                }
+                                aria-hidden
+                              />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
                         <Tooltip title={t('encrypt.generate')} enterDelay={400}>
                           <span>
                             <IconButton

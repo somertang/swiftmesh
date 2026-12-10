@@ -21,6 +21,7 @@ import {
   type Object3D,
 } from 'three'
 import { isViewCamera, worldSizeFromScreenSize } from '../../lib/cameraFocus'
+import { isWorldVisible } from '../../lib/isMeshObject'
 import {
   applyTransform,
   applyWorldRotationDelta,
@@ -280,14 +281,9 @@ function resolveHandle(object: Object3D | null): HandleKind | null {
   return null
 }
 
-function isWorldVisible(object: Object3D) {
-  let current: Object3D | null = object
-  while (current) {
-    if (!current.visible) return false
-    current = current.parent
-  }
-  return true
-}
+const _upAxis = new Vector3(0, 1, 0)
+const _rotHalfX = new Quaternion().setFromEuler(new Euler(Math.PI / 2, 0, 0))
+const _invObjQuat = new Quaternion()
 
 export type ObjectTransformGizmoProps = {
   object: Object3D | null
@@ -318,6 +314,7 @@ export function ObjectTransformGizmo({
   const dragRef = useRef<DragState | null>(null)
   const hoverRef = useRef<HandleKind | null>(null)
   const gizmoScaleRef = useRef(1)
+  const lastStyleKeyRef = useRef('')
   const ndc = useMemo(() => new Vector2(), [])
   const raycaster = useMemo(() => new Raycaster(), [])
   const tmpV = useMemo(() => new Vector3(), [])
@@ -398,7 +395,7 @@ export function ObjectTransformGizmo({
       return
     }
     root.visible = true
-    object.updateMatrixWorld(true)
+    object.updateWorldMatrix(true, false)
     object.getWorldPosition(tmpV)
     object.getWorldQuaternion(objectQuat)
     root.position.copy(tmpV)
@@ -427,7 +424,11 @@ export function ObjectTransformGizmo({
       rotateRef.current.visible = mode === 'rotate' && !isFreeRotateDrag
     }
 
-    if (mode === 'rotate' && rotateRef.current) {
+    const active = dragRef.current?.axis ?? hoverRef.current
+    const styleKey = `${mode}|${active ?? ''}|${isAxisRotateDrag && drag ? drag.axis : ''}`
+    const styleChanged = styleKey !== lastStyleKeyRef.current
+
+    if (styleChanged && mode === 'rotate' && rotateRef.current) {
       rotateRef.current.traverse(child => {
         if (!(child instanceof Mesh)) return
         if (child.userData.__axisGuide || child.userData.__radiusGuide) {
@@ -453,7 +454,7 @@ export function ObjectTransformGizmo({
       const invRoot = tmpQ.copy(root.quaternion).invert()
       localDir.applyQuaternion(invRoot).normalize()
       if (localDir.lengthSq() > 1e-10) {
-        guide.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), localDir)
+        guide.quaternion.setFromUnitVectors(_upAxis, localDir)
       }
       guide.position.set(0, 0, 0)
     }
@@ -462,44 +463,46 @@ export function ObjectTransformGizmo({
       if (!mesh || mode !== 'rotate') return
       const camQuat = camera.getWorldQuaternion(tmpQ)
       if (space === 'local') {
-        const inv = objectQuat.clone().invert()
-        mesh.quaternion.copy(inv.multiply(camQuat))
+        _invObjQuat.copy(objectQuat).invert()
+        mesh.quaternion.copy(_invObjQuat.multiply(camQuat))
       } else {
         mesh.quaternion.copy(camQuat)
       }
-      mesh.quaternion.multiply(tmpQ.setFromEuler(new Euler(Math.PI / 2, 0, 0)))
+      mesh.quaternion.multiply(_rotHalfX)
     }
     faceCamera(viewRingRef.current)
     faceCamera(trackballDiscRef.current)
 
     // Hover highlight — rotate mode: color only (no scale) to avoid pick flicker.
-    const active = dragRef.current?.axis ?? hoverRef.current
-    root.traverse(child => {
-      if (!(child instanceof Mesh)) return
-      if (child.userData.__axisGuide || child.userData.__radiusGuide) return
-      const axis = child.userData.__transformHandle as HandleKind | undefined
-      if (!axis) return
-      const mat = child.material as MeshBasicMaterial
-      if (axis === 'trackball') {
-        mat.opacity = active === 'trackball' ? 0.22 : 0.1
-        mat.color.set('#FFFFFF')
-        child.scale.setScalar(1)
-        return
-      }
-      const base = TRANSFORM_AXIS_COLOR[axis] ?? '#ffffff'
-      // While axis-dragging, keep the active ring in its axis color (Blender).
-      if (isAxisRotateDrag && drag && axis === drag.axis) {
-        mat.color.set(base)
-        child.scale.setScalar(1)
-        return
-      }
-      mat.color.set(active === axis ? '#FFFFFF' : base)
-      if (mode === 'rotate') {
-        child.scale.setScalar(1)
-      } else {
-        child.scale.setScalar(active === axis ? HOVER_SCALE : 1)
-      }
-    })
+    if (styleChanged) {
+      lastStyleKeyRef.current = styleKey
+      root.traverse(child => {
+        if (!(child instanceof Mesh)) return
+        if (child.userData.__axisGuide || child.userData.__radiusGuide) return
+        const axis = child.userData.__transformHandle as HandleKind | undefined
+        if (!axis) return
+        const mat = child.material as MeshBasicMaterial
+        if (axis === 'trackball') {
+          mat.opacity = active === 'trackball' ? 0.22 : 0.1
+          mat.color.set('#FFFFFF')
+          child.scale.setScalar(1)
+          return
+        }
+        const base = TRANSFORM_AXIS_COLOR[axis] ?? '#ffffff'
+        // While axis-dragging, keep the active ring in its axis color (Blender).
+        if (isAxisRotateDrag && drag && axis === drag.axis) {
+          mat.color.set(base)
+          child.scale.setScalar(1)
+          return
+        }
+        mat.color.set(active === axis ? '#FFFFFF' : base)
+        if (mode === 'rotate') {
+          child.scale.setScalar(1)
+        } else {
+          child.scale.setScalar(active === axis ? HOVER_SCALE : 1)
+        }
+      })
+    }
   })
 
   useEffect(() => {

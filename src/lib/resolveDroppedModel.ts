@@ -1,4 +1,5 @@
 import type { OpenModelResult } from '../desktopTypes'
+import { detectModelFormat } from './modelSource'
 
 export type ResolvedModelDrop =
   | { mode: 'desktop'; result: OpenModelResult }
@@ -14,8 +15,8 @@ export async function resolveDroppedModelFiles(
   const list = files ? Array.from(files) : []
   if (list.length === 0) return null
 
-  const first = list[0]!
-  const nativePath = window.desktop?.getPathForFile?.(first) || null
+  const primary = list.find(file => detectModelFormat(file.name) != null) ?? list[0]!
+  const nativePath = window.desktop?.getPathForFile?.(primary) || null
   if (nativePath && window.desktop?.readModelPath && list.length === 1) {
     const result = await window.desktop.readModelPath(nativePath)
     return { mode: 'desktop', result }

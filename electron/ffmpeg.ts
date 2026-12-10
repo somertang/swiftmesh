@@ -6,6 +6,12 @@ import { createRequire } from 'node:module'
 import type { RecordingQuality } from '../src/desktopTypes'
 
 const require = createRequire(import.meta.url)
+const MAX_STDERR_CHARS = 4096
+
+function appendStderrTail(prev: string, chunk: unknown): string {
+  const next = prev + String(chunk)
+  return next.length > MAX_STDERR_CHARS ? next.slice(-MAX_STDERR_CHARS) : next
+}
 
 function ffmpegBinaryName() {
   return process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
@@ -51,21 +57,6 @@ function webmQualityArgs(quality: RecordingQuality): string[] {
   }
 }
 
-/**
- * Keep MP4 decoding broadly compatible with Windows Media Foundation.
- * We intentionally force 4:2:0 chroma for all quality tiers.
- */
-function mp4PixFmt(): string {
-  return 'yuv420p'
-}
-
-/**
- * Use broadly compatible VP9 pixel format for WebM as well.
- */
-function webmPixFmt(): string {
-  return 'yuv420p'
-}
-
 function mp4CompatibilityArgs(): string[] {
   // Conservative defaults for Windows built-in decoder compatibility.
   return ['-profile:v', 'high', '-level:v', '5.2']
@@ -78,9 +69,6 @@ export async function convertWebmToMp4(
 ): Promise<void> {
   const ffmpegPath = resolveFfmpegPath()
   await fs.access(ffmpegPath)
-  const qualityArgs = mp4QualityArgs(quality)
-  const pixFmt = mp4PixFmt()
-  const compatibilityArgs = mp4CompatibilityArgs()
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
@@ -91,10 +79,10 @@ export async function convertWebmToMp4(
         webmPath,
         '-c:v',
         'libx264',
-        ...qualityArgs,
-        ...compatibilityArgs,
+        ...mp4QualityArgs(quality),
+        ...mp4CompatibilityArgs(),
         '-pix_fmt',
-        pixFmt,
+        'yuv420p',
         '-movflags',
         '+faststart',
         '-an',
@@ -105,7 +93,7 @@ export async function convertWebmToMp4(
 
     let stderr = ''
     child.stderr.on('data', chunk => {
-      stderr += String(chunk)
+      stderr = appendStderrTail(stderr, chunk)
     })
     child.on('error', error => reject(error))
     child.on('close', code => {
@@ -127,7 +115,7 @@ function runFfmpegWithProgress(
     let stderr = ''
     child.stderr.on('data', (chunk: Buffer) => {
       const text = String(chunk)
-      stderr += text
+      stderr = appendStderrTail(stderr, text)
       if (onProgress && totalFrames > 0) {
         const match = /frame=\s*(\d+)/.exec(text)
         if (match) {
@@ -148,108 +136,65 @@ function runFfmpegWithProgress(
   })
 }
 
-export async function encodePngFramesToMp4({
-  framesDir,
-  fps,
-  frameCount,
-  quality,
-  outputPath,
-  onProgress,
-}: {
+type EncodePngFramesOptions = {
   framesDir: string
   fps: number
   frameCount: number
   quality: RecordingQuality
   outputPath: string
   onProgress?: (percent: number) => void
-}): Promise<void> {
+}
+
+async function encodePngFrames(
+  options: EncodePngFramesOptions & { codecArgs: string[] }
+): Promise<void> {
   const ffmpegPath = resolveFfmpegPath()
   await fs.access(ffmpegPath)
-
-  const qualityArgs = mp4QualityArgs(quality)
-  const pixFmt = mp4PixFmt()
-  const compatibilityArgs = mp4CompatibilityArgs()
-  const inputPattern = path.join(framesDir, 'frame_%06d.png')
+  const inputPattern = path.join(options.framesDir, 'frame_%06d.png')
 
   await runFfmpegWithProgress(
     ffmpegPath,
     [
       '-y',
       '-framerate',
-      String(fps),
+      String(options.fps),
       '-start_number',
       '0',
       '-i',
       inputPattern,
       '-frames:v',
-      String(frameCount),
+      String(options.frameCount),
+      ...options.codecArgs,
+      '-pix_fmt',
+      'yuv420p',
+      '-an',
+      options.outputPath,
+    ],
+    options.frameCount,
+    options.onProgress
+  )
+}
+
+export async function encodePngFramesToMp4(options: EncodePngFramesOptions): Promise<void> {
+  return encodePngFrames({
+    ...options,
+    codecArgs: [
       '-c:v',
       'libx264',
-      ...qualityArgs,
-      ...compatibilityArgs,
-      '-pix_fmt',
-      pixFmt,
+      ...mp4QualityArgs(options.quality),
+      ...mp4CompatibilityArgs(),
       '-movflags',
       '+faststart',
-      '-an',
-      outputPath,
     ],
-    frameCount,
-    onProgress
-  )
+  })
 }
 
-export async function encodePngFramesToWebm({
-  framesDir,
-  fps,
-  frameCount,
-  quality,
-  outputPath,
-  onProgress,
-}: {
-  framesDir: string
-  fps: number
-  frameCount: number
-  quality: RecordingQuality
-  outputPath: string
-  onProgress?: (percent: number) => void
-}): Promise<void> {
-  const ffmpegPath = resolveFfmpegPath()
-  await fs.access(ffmpegPath)
-
-  const qualityArgs = webmQualityArgs(quality)
-  const pixFmt = webmPixFmt()
-  const inputPattern = path.join(framesDir, 'frame_%06d.png')
-
-  await runFfmpegWithProgress(
-    ffmpegPath,
-    [
-      '-y',
-      '-framerate',
-      String(fps),
-      '-start_number',
-      '0',
-      '-i',
-      inputPattern,
-      '-frames:v',
-      String(frameCount),
-      '-c:v',
-      'libvpx-vp9',
-      ...qualityArgs,
-      '-pix_fmt',
-      pixFmt,
-      '-an',
-      outputPath,
-    ],
-    frameCount,
-    onProgress
-  )
+export async function encodePngFramesToWebm(options: EncodePngFramesOptions): Promise<void> {
+  return encodePngFrames({
+    ...options,
+    codecArgs: ['-c:v', 'libvpx-vp9', ...webmQualityArgs(options.quality)],
+  })
 }
-
-/** @deprecated Use encodePngFramesToMp4 */
-export const encodeJpegFramesToMp4 = encodePngFramesToMp4
-/** @deprecated Use encodePngFramesToWebm */
-export const encodeJpegFramesToWebm = encodePngFramesToWebm
 
 export async function verifyEncodedVideo(
   filePath: string,
@@ -271,7 +216,7 @@ export async function verifyEncodedVideo(
     )
     let stderr = ''
     child.stderr.on('data', chunk => {
-      stderr += String(chunk)
+      stderr = appendStderrTail(stderr, chunk)
     })
     child.on('error', reject)
     child.on('close', code => {
