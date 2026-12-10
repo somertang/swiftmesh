@@ -11,10 +11,12 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
 
 type MenuId = 'file' | 'view' | 'tools' | 'help' | null
+const MENU_ORDER: Exclude<MenuId, null>[] = ['file', 'view', 'tools', 'help']
 
 type AppTitleBarProps = {
   title: string
@@ -49,6 +51,7 @@ declare global {
 function TitleBarMenuItem({
   label,
   shortcut,
+  title,
   disabled,
   danger,
   onClick,
@@ -56,6 +59,7 @@ function TitleBarMenuItem({
 }: {
   label: string
   shortcut?: string
+  title?: string
   disabled?: boolean
   danger?: boolean
   onClick?: () => void
@@ -64,6 +68,7 @@ function TitleBarMenuItem({
   return (
     <MenuItem
       disabled={disabled}
+      title={title}
       onClick={onClick}
       dense
       sx={danger ? { color: 'error.main' } : undefined}
@@ -210,6 +215,42 @@ export function AppTitleBar({
     setOpenMenu(prev => (prev === id ? null : id))
   }
 
+  const moveTopMenu = useCallback((currentId: Exclude<MenuId, null>, delta: number) => {
+    const idx = MENU_ORDER.indexOf(currentId)
+    const nextId = MENU_ORDER[(idx + delta + MENU_ORDER.length) % MENU_ORDER.length]!
+    setRecentOpen(false)
+    setOpenMenu(nextId)
+    requestAnimationFrame(() => {
+      const btn = rootRef.current?.querySelector<HTMLButtonElement>(
+        `[data-menu-trigger="${nextId}"]`
+      )
+      btn?.focus()
+    })
+  }, [])
+
+  const onTriggerKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    id: Exclude<MenuId, null>
+  ) => {
+    if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      moveTopMenu(id, 1)
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      moveTopMenu(id, -1)
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setRecentOpen(false)
+      setOpenMenu(id)
+      requestAnimationFrame(() => {
+        const firstItem = rootRef.current?.querySelector<HTMLElement>(
+          `.app-titlebar-menu.is-open .app-titlebar-dropdown [role="menuitem"]:not([aria-disabled="true"])`
+        )
+        firstItem?.focus()
+      })
+    }
+  }
+
   return (
     <header ref={rootRef} className="app-titlebar" style={style}>
       <div className="app-titlebar-left">
@@ -220,10 +261,12 @@ export function AppTitleBar({
               <div className={`app-titlebar-menu${openMenu === 'file' ? ' is-open' : ''}`}>
                 <button
                   type="button"
+                  data-menu-trigger="file"
                   className="app-titlebar-menu-trigger"
                   aria-haspopup="menu"
                   aria-expanded={openMenu === 'file'}
                   onClick={() => toggleMenu('file')}
+                  onKeyDown={event => onTriggerKeyDown(event, 'file')}
                 >
                   {t('menu.file')}
                 </button>
@@ -252,6 +295,21 @@ export function AppTitleBar({
                             clearRecentCloseTimer()
                             setRecentOpen(v => !v)
                           }}
+                          onKeyDown={event => {
+                            if (event.key === 'ArrowRight' || event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault()
+                              openRecentMenu()
+                              requestAnimationFrame(() => {
+                                const firstRecent = document.querySelector<HTMLElement>(
+                                  '#titlebar-open-recent-menu [role="menuitem"]:not([aria-disabled="true"])'
+                                )
+                                firstRecent?.focus()
+                              })
+                            } else if (event.key === 'ArrowLeft' && recentOpen) {
+                              event.preventDefault()
+                              setRecentOpen(false)
+                            }
+                          }}
                         >
                           <ListItemText primary={t('menu.openRecent')} />
                           <span className="app-titlebar-submenu-chevron opacity-60" aria-hidden>
@@ -262,6 +320,14 @@ export function AppTitleBar({
                           <Paper
                             className="app-titlebar-dropdown app-titlebar-dropdown--flyout"
                             elevation={0}
+                            onKeyDown={event => {
+                              if (event.key === 'ArrowLeft' || event.key === 'Escape') {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                setRecentOpen(false)
+                                document.getElementById('titlebar-open-recent-trigger')?.focus()
+                              }
+                            }}
                           >
                             <MenuList
                               id="titlebar-open-recent-menu"
@@ -275,6 +341,7 @@ export function AppTitleBar({
                                   <TitleBarMenuItem
                                     key={filePath}
                                     label={basenamePath(filePath)}
+                                    title={filePath}
                                     onClick={() => run(() => onOpenRecentPath(filePath))}
                                   />
                                 ))
@@ -309,10 +376,12 @@ export function AppTitleBar({
               <div className={`app-titlebar-menu${openMenu === 'view' ? ' is-open' : ''}`}>
                 <button
                   type="button"
+                  data-menu-trigger="view"
                   className="app-titlebar-menu-trigger"
                   aria-haspopup="menu"
                   aria-expanded={openMenu === 'view'}
                   onClick={() => toggleMenu('view')}
+                  onKeyDown={event => onTriggerKeyDown(event, 'view')}
                 >
                   {t('menu.view')}
                 </button>
@@ -352,10 +421,12 @@ export function AppTitleBar({
               <div className={`app-titlebar-menu${openMenu === 'tools' ? ' is-open' : ''}`}>
                 <button
                   type="button"
+                  data-menu-trigger="tools"
                   className="app-titlebar-menu-trigger"
                   aria-haspopup="menu"
                   aria-expanded={openMenu === 'tools'}
                   onClick={() => toggleMenu('tools')}
+                  onKeyDown={event => onTriggerKeyDown(event, 'tools')}
                 >
                   {t('menu.tools')}
                 </button>
@@ -390,10 +461,12 @@ export function AppTitleBar({
               <div className={`app-titlebar-menu${openMenu === 'help' ? ' is-open' : ''}`}>
                 <button
                   type="button"
+                  data-menu-trigger="help"
                   className="app-titlebar-menu-trigger"
                   aria-haspopup="menu"
                   aria-expanded={openMenu === 'help'}
                   onClick={() => toggleMenu('help')}
+                  onKeyDown={event => onTriggerKeyDown(event, 'help')}
                 >
                   {t('menu.help')}
                 </button>

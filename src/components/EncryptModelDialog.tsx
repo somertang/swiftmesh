@@ -182,6 +182,15 @@ export const EncryptModelDialog: FC<Props> = ({
             {t('encrypt.subtitle', { modelLabel })}
           </p>
         </div>
+        <IconButton
+          className="update-dialog-close"
+          size="small"
+          disabled={busy}
+          onClick={onCancel}
+          aria-label={t('common.close')}
+        >
+          <Icon icon="material-symbols:close" aria-hidden />
+        </IconButton>
       </header>
 
       <form onSubmit={handleSubmit}>

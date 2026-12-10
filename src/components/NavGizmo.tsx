@@ -326,21 +326,6 @@ export function NavGizmoCard({ apiRef, orientationRef }: NavGizmoCardProps) {
     const session = dragRef.current
     if (!session || session.pointerId !== event.pointerId) return
 
-    const card = cardRef.current
-    if (!card) return
-    const rect = card.getBoundingClientRect()
-    const inside =
-      event.clientX >= rect.left &&
-      event.clientX <= rect.right &&
-      event.clientY >= rect.top &&
-      event.clientY <= rect.bottom
-
-    // Drag only applies while pointer stays inside the card.
-    if (!inside) {
-      endDrag(event)
-      return
-    }
-
     const dx = event.clientX - session.lastX
     const dy = event.clientY - session.lastY
     session.lastX = event.clientX

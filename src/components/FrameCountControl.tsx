@@ -19,10 +19,9 @@ export function FrameCountControl({ id, value, onChange, ariaLabel }: FrameCount
       id={id}
       type="number"
       size="small"
-      slotProps={{ htmlInput: { min: 1, max: 720, step: 1 } }}
+      slotProps={{ htmlInput: { min: 1, max: 720, step: 1, 'aria-label': ariaLabel } }}
       value={value}
       onChange={e => onChange(clampFrameCount(Number(e.target.value)))}
-      aria-label={ariaLabel}
     />
   )
 }

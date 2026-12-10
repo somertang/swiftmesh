@@ -29,10 +29,10 @@ export function PanelSearchField({
         fullWidth
         placeholder={placeholder}
         value={value}
-        aria-label={ariaLabel}
         onChange={(e: ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
         slotProps={{
           input: { disableUnderline: true },
+          htmlInput: { 'aria-label': ariaLabel },
         }}
       />
     </div>

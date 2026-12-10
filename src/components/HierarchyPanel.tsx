@@ -21,7 +21,11 @@ import {
   type FlatHierarchyRow,
   type HierarchyNode,
 } from '../lib/sceneHierarchy'
-import { usePanelWidth } from '../lib/usePanelWidth'
+import {
+  PANEL_WIDTH_MAX,
+  PANEL_WIDTH_MIN,
+  usePanelWidth,
+} from '../lib/usePanelWidth'
 
 /** Keep in sync with `.hier-row` min-height for windowed scrolling. */
 const ROW_HEIGHT_PX = 28
@@ -140,22 +144,21 @@ const TreeRow = memo(function TreeRow({
         onSelect(node.id)
       }}
     >
-      <IconButton
-        className={`hier-expand${hasChildren ? '' : ' is-empty'}`}
-        size="small"
-        onClick={handleExpand}
-        aria-label={
-          hasChildren ? (expanded ? t('common.collapse') : t('common.expand')) : undefined
-        }
-        tabIndex={hasChildren ? 0 : -1}
-      >
-        {hasChildren ? (
+      {hasChildren ? (
+        <IconButton
+          className="hier-expand"
+          size="small"
+          onClick={handleExpand}
+          aria-label={expanded ? t('common.collapse') : t('common.expand')}
+        >
           <Icon
             icon={expanded ? 'material-symbols:caret-down' : 'material-symbols:caret-right'}
             aria-hidden
           />
-        ) : null}
-      </IconButton>
+        </IconButton>
+      ) : (
+        <span className="hier-expand is-empty" aria-hidden="true" />
+      )}
 
       <KindIcon kind={node.kind} />
 
@@ -386,7 +389,7 @@ export function HierarchyPanel({
     })
   }, [])
 
-  const { width, onResizePointerDown } = usePanelWidth('hierarchy')
+  const { width, onResizePointerDown, onResizeKeyDown } = usePanelWidth('hierarchy')
 
   if (!open) return null
 
@@ -453,9 +456,14 @@ export function HierarchyPanel({
       )}
       <div
         className="inspect-resize-handle"
+        tabIndex={0}
         onPointerDown={onResizePointerDown}
+        onKeyDown={onResizeKeyDown}
         role="separator"
         aria-orientation="vertical"
+        aria-valuemin={PANEL_WIDTH_MIN}
+        aria-valuemax={PANEL_WIDTH_MAX}
+        aria-valuenow={Math.round(width)}
         aria-label={t('common.resizePanel')}
       />
     </div>

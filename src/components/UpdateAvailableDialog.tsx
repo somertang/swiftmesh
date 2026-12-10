@@ -2,6 +2,7 @@ import Button from '@mui/material/Button'
 import Dialog from '@mui/material/Dialog'
 import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
+import IconButton from '@mui/material/IconButton'
 import LinearProgress from '@mui/material/LinearProgress'
 import Typography from '@mui/material/Typography'
 import type { FC } from 'react'
@@ -91,6 +92,15 @@ export const UpdateAvailableDialog: FC<Props> = ({
           <h2 className="update-dialog-title">{title}</h2>
           {subtitle ? <p className="update-dialog-subtitle">{subtitle}</p> : null}
         </div>
+        <IconButton
+          className="update-dialog-close"
+          size="small"
+          disabled={!canDismiss}
+          onClick={onLater}
+          aria-label={t('common.close')}
+        >
+          <Icon icon="material-symbols:close" aria-hidden />
+        </IconButton>
       </header>
 
       <DialogContent className="update-dialog-body">

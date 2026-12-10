@@ -3,7 +3,11 @@ import type { ReactNode } from 'react'
 import { Icon } from '../../icons'
 import { useT } from '../../i18n'
 import type { InspectPanelId } from '../../lib/inspectPanelIds'
-import { usePanelWidth } from '../../lib/usePanelWidth'
+import {
+  PANEL_WIDTH_MAX,
+  PANEL_WIDTH_MIN,
+  usePanelWidth,
+} from '../../lib/usePanelWidth'
 
 export type { InspectPanelId }
 
@@ -23,7 +27,7 @@ export function InspectPanelShell({
   children,
 }: InspectPanelShellProps) {
   const t = useT()
-  const { width, onResizePointerDown } = usePanelWidth(panelId)
+  const { width, onResizePointerDown, onResizeKeyDown } = usePanelWidth(panelId)
 
   if (!open) return null
 
@@ -38,9 +42,14 @@ export function InspectPanelShell({
       <div className="inspect-panel-body">{children}</div>
       <div
         className="inspect-resize-handle"
+        tabIndex={0}
         onPointerDown={onResizePointerDown}
+        onKeyDown={onResizeKeyDown}
         role="separator"
         aria-orientation="vertical"
+        aria-valuemin={PANEL_WIDTH_MIN}
+        aria-valuemax={PANEL_WIDTH_MAX}
+        aria-valuenow={Math.round(width)}
         aria-label={t('common.resizePanel')}
       />
     </div>

@@ -66,6 +66,21 @@
   --chrome-float-shadow: var(--shadow-card);
   --chrome-float-radius: var(--radius, 12px);
   --chrome-float-blur: 8px;
+  --inspect-link-color: #9be0c8;
+  --inspect-link-hover: #b6ebd8;
+  --inspect-link-bg: rgba(80, 175, 142, 0.14);
+  --inspect-link-border: rgba(80, 175, 142, 0.35);
+  --hier-mesh-color: #5dcc7a;
+  --hier-group-color: #8ab4f8;
+}
+
+:root[data-theme='business'] {
+  --inspect-link-color: #0f766e;
+  --inspect-link-hover: #0d5c56;
+  --inspect-link-bg: rgba(15, 118, 110, 0.1);
+  --inspect-link-border: rgba(15, 118, 110, 0.35);
+  --hier-mesh-color: #16a34a;
+  --hier-group-color: #2563eb;
 }
 
 html,
@@ -181,10 +196,24 @@ body,
   font-size: 0.68rem;
 }
 
-.field-control input:focus,
-.field-control select:focus {
-  outline: none;
-  border-color: var(--border-strong);
+.field-control input:focus-visible,
+.field-control select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+:is(
+    button,
+    [role='tab'],
+    [role='separator'],
+    [role='button'],
+    a,
+    select,
+    input[type='range']
+  ):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .field-actions,
@@ -195,8 +224,8 @@ body,
   margin: 0.2rem 0 0.15rem;
 }
 
-/* Legacy chrome buttons — exclude MUI, titlebar, tabs, inspect/scene chrome, and Preferences */
-button:not(.MuiButtonBase-root):not(.app-titlebar-menu-trigger):not(.model-tab):not(.model-tab-close):not(.model-tab-add):not(.model-tab-split):not(:where(.prefs-modal *)):not(:where(.inspect-panel *)):not(:where(.hier-panel *)):not(:where(.scene-settings *)) {
+/* Legacy chrome buttons — exclude MUI, titlebar, tabs, inspect/scene chrome, swatches, and Preferences */
+button:not(.MuiButtonBase-root):not(.app-titlebar-menu-trigger):not(.model-tab):not(.model-tab-trigger):not(.model-tab-close):not(.model-tab-add):not(.model-tab-split):not(.viewport-tool-swatch):not(:where(.prefs-modal *)):not(:where(.inspect-panel *)):not(:where(.hier-panel *)):not(:where(.scene-settings *)) {
   cursor: pointer;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm, 8px);
@@ -209,7 +238,7 @@ button:not(.MuiButtonBase-root):not(.app-titlebar-menu-trigger):not(.model-tab):
   color: var(--text);
 }
 
-button:not(.MuiButtonBase-root):not(.app-titlebar-menu-trigger):not(.model-tab):not(.model-tab-close):not(.model-tab-add):not(.model-tab-split):not(:where(.prefs-modal *)):not(:where(.inspect-panel *)):not(:where(.hier-panel *)):not(:where(.scene-settings *)):hover:not(:disabled) {
+button:not(.MuiButtonBase-root):not(.app-titlebar-menu-trigger):not(.model-tab):not(.model-tab-trigger):not(.model-tab-close):not(.model-tab-add):not(.model-tab-split):not(.viewport-tool-swatch):not(:where(.prefs-modal *)):not(:where(.inspect-panel *)):not(:where(.hier-panel *)):not(:where(.scene-settings *)):hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--border-strong);
 }
@@ -346,8 +375,14 @@ button.ghost:not(.MuiButtonBase-root):not(:where(.prefs-modal *)):hover:not(:dis
   background: transparent;
 }
 
-.editor-splitter:hover {
+.editor-splitter:hover,
+.editor-splitter:focus-visible {
   background: var(--accent);
+}
+
+.editor-splitter:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
 }
 
 .is-split-right .editor-splitter {
@@ -404,21 +439,59 @@ button.ghost:not(.MuiButtonBase-root):not(:where(.prefs-modal *)):hover:not(:dis
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
   flex: 0 1 12rem;
   width: 12rem;
   max-width: 12rem;
   min-width: 8rem;
   height: 100%;
   margin: 0;
-  padding: 0 0.4rem 0 0.7rem;
+  padding: 0 0.25rem 0 0;
   border: 0;
   border-radius: var(--radius-sm, 8px);
   background: transparent;
   color: var(--text-muted);
   font: inherit;
+  box-shadow: none;
+}
+
+.model-tab-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0.25rem 0 0.7rem;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
   box-shadow: none;
+}
+
+button.model-tab-trigger:not(.MuiButtonBase-root) {
+  padding: 0 0.25rem 0 0.7rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+button.model-tab-trigger:not(.MuiButtonBase-root):hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+}
+
+.model-tab-trigger:disabled {
+  cursor: default;
+}
+
+.model-tab-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .model-tab.is-dragging {
@@ -507,15 +580,24 @@ button.ghost:not(.MuiButtonBase-root):not(:where(.prefs-modal *)):hover:not(:dis
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 1.15rem;
-  height: 1.15rem;
-  margin-right: 0.15rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  min-width: 24px;
+  min-height: 24px;
+  margin-right: 0;
   border-radius: var(--radius-sm, 8px);
   font-size: 0.9rem;
   line-height: 1;
   opacity: 0;
   pointer-events: none;
   color: var(--text-muted);
+}
+
+.model-tab-close:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* Beat legacy global button padding/border so Iconify SVG fits the hitbox */
@@ -690,14 +772,30 @@ button.model-tab-close:not(.MuiButtonBase-root) {
   background: color-mix(in srgb, var(--text) 16%, transparent);
 }
 
-.viewport-tool-options {
+.viewport-top-left-stack {
   position: absolute;
   top: 10px;
   left: 52px;
-  z-index: 6;
+  z-index: 4;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: calc(100% - 108px);
+  pointer-events: none;
+}
+
+.viewport-top-left-stack.has-options {
+  z-index: 6;
+}
+
+.viewport-tool-options {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--chrome-float-border);
   border-radius: var(--chrome-float-radius);
@@ -706,42 +804,48 @@ button.model-tab-close:not(.MuiButtonBase-root) {
   backdrop-filter: blur(var(--chrome-float-blur));
   color: var(--text-muted);
   font-size: 0.75rem;
+  pointer-events: auto;
 }
 
 .viewport-tool-swatches {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .viewport-tool-swatch {
-  width: 16px;
-  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--text) 24%, transparent);
+  border: 0;
   border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
   cursor: pointer;
 }
 
-.viewport-tool-swatch.is-active {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.viewport-tool-options button.viewport-tool-swatch:not(.MuiButtonBase-root) {
+.viewport-tool-swatch-dot {
+  display: block;
+  flex-shrink: 0;
   width: 16px;
   height: 16px;
-  min-width: 16px;
-  min-height: 16px;
-  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--text) 24%, transparent);
   border-radius: 50%;
-  box-shadow: none;
+}
+
+.viewport-tool-swatch.is-active .viewport-tool-swatch-dot {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .viewport-tool-options button.viewport-tool-clear {
   padding: 2px 8px;
   font-size: 0.75rem;
-  min-height: 0;
+  min-height: 24px;
 }
 
 .measure-label {
@@ -1085,8 +1189,14 @@ button.model-tab-close:not(.MuiButtonBase-root) {
 }
 
 .inspect-resize-handle:hover::after,
-.inspect-resize-handle:active::after {
-  background: rgba(236, 119, 0, 0.75);
+.inspect-resize-handle:active::after,
+.inspect-resize-handle:focus-visible::after {
+  background: var(--accent);
+}
+
+.inspect-resize-handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .inspect-panel-header {
@@ -1114,7 +1224,7 @@ button.model-tab-close:not(.MuiButtonBase-root) {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #aaa;
+  color: var(--text-muted);
   font-size: 0.95rem;
   line-height: 1;
   cursor: pointer;
@@ -1187,6 +1297,12 @@ button.model-tab-close:not(.MuiButtonBase-root) {
 .hier-search .MuiInputBase-input::placeholder {
   color: var(--text-muted);
   opacity: 1;
+}
+
+.inspect-search:focus-within,
+.hier-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .inspect-search input,
@@ -1274,7 +1390,7 @@ button.inspect-card-toggle svg {
   height: 1em;
   font-size: 1rem;
   line-height: 1;
-  color: #aaa;
+  color: var(--text-muted);
 }
 
 .inspect-thumb-wrap {
@@ -1286,15 +1402,15 @@ button.inspect-card-toggle svg {
   height: 48px;
   object-fit: cover;
   border-radius: 4px;
-  background: #111;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--bg-input);
+  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 .inspect-thumb.is-empty {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #666;
+  color: var(--text-muted);
   font-size: 0.58rem;
   text-align: center;
   padding: 0.2rem;
@@ -1339,13 +1455,13 @@ button.inspect-card-toggle svg {
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #aaa;
+  color: var(--text-muted);
   cursor: pointer;
 }
 
 .inspect-icon-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
 }
 
 .inspect-icon-btn:disabled {
@@ -1357,14 +1473,14 @@ button.inspect-card-toggle svg {
   width: 18px;
   height: 18px;
   border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: #444;
+  border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
+  background: var(--bg-input);
   flex-shrink: 0;
 }
 
 .inspect-row-icon {
   font-size: 1rem;
-  color: #5dcc7a;
+  color: var(--hier-mesh-color);
   flex-shrink: 0;
 }
 
@@ -1380,7 +1496,7 @@ button.inspect-card-toggle svg {
   flex-direction: column;
   gap: 0.3rem;
   padding: 0 0.55rem 0.5rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
 }
 
 .inspect-details.is-pad {
@@ -1392,11 +1508,11 @@ button.inspect-card-toggle svg {
   justify-content: space-between;
   gap: 0.75rem;
   font-size: 0.68rem;
-  color: #bdbdbd;
+  color: var(--text-muted);
 }
 
 .inspect-kv span:last-child {
-  color: #eee;
+  color: var(--text);
   text-align: right;
   word-break: break-word;
 }
@@ -1416,14 +1532,14 @@ button.inspect-card-toggle svg {
 
 .decimate-error {
   margin: 0;
-  color: #f08080;
+  color: var(--danger);
   font-size: 0.68rem;
   line-height: 1.4;
 }
 
 .decimate-slider-label {
   font-size: 0.68rem;
-  color: #bdbdbd;
+  color: var(--text-muted);
 }
 
 .decimate-slider-row {
@@ -1441,7 +1557,7 @@ button.inspect-card-toggle svg {
 .decimate-slider-value {
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  color: #eee;
+  color: var(--text);
   min-width: 2.6rem;
   text-align: right;
 }
@@ -1476,7 +1592,7 @@ button.inspect-card-toggle svg {
 .decimate-setting-title {
   font-size: 0.72rem;
   font-weight: 500;
-  color: #eee;
+  color: var(--text);
   line-height: 1.3;
   cursor: pointer;
 }
@@ -1504,10 +1620,10 @@ button.inspect-card-toggle svg {
 
 button.inspect-link-btn,
 .inspect-link-btn.MuiButton-root {
-  border: 1px solid rgba(80, 175, 142, 0.35);
+  border: 1px solid var(--inspect-link-border);
   border-radius: 4px;
-  background: rgba(80, 175, 142, 0.12);
-  color: #9be0c8;
+  background: var(--inspect-link-bg);
+  color: var(--inspect-link-color);
   font-size: 0.62rem;
   font-weight: 500;
   line-height: 1.3;
@@ -1516,9 +1632,9 @@ button.inspect-link-btn,
 }
 
 button.inspect-link-btn:hover:not(:disabled) {
-  background: rgba(80, 175, 142, 0.22);
-  border-color: rgba(80, 175, 142, 0.35);
-  color: #9be0c8;
+  background: color-mix(in srgb, var(--inspect-link-color) 20%, transparent);
+  border-color: var(--inspect-link-border);
+  color: var(--inspect-link-hover);
 }
 
 .inspect-table-wrap {
@@ -1533,7 +1649,7 @@ button.inspect-link-btn:hover:not(:disabled) {
 .inspect-table-wrap,
 .panel-body {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent;
 }
 
 .hier-tree::-webkit-scrollbar,
@@ -1555,7 +1671,7 @@ button.inspect-link-btn:hover:not(:disabled) {
 .inspect-list::-webkit-scrollbar-thumb,
 .inspect-table-wrap::-webkit-scrollbar-thumb,
 .panel-body::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.2);
+  background: color-mix(in srgb, var(--text) 20%, transparent);
   border-radius: 999px;
 }
 
@@ -1563,7 +1679,7 @@ button.inspect-link-btn:hover:not(:disabled) {
 .inspect-list::-webkit-scrollbar-thumb:hover,
 .inspect-table-wrap::-webkit-scrollbar-thumb:hover,
 .panel-body::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.32);
+  background: color-mix(in srgb, var(--text) 32%, transparent);
 }
 
 .hier-tree::-webkit-scrollbar-corner,
@@ -1578,7 +1694,7 @@ button.inspect-link-btn:hover:not(:disabled) {
   border-collapse: collapse;
   table-layout: fixed;
   font-size: 0.68rem;
-  color: #ddd;
+  color: var(--text);
 }
 
 .inspect-table thead th {
@@ -1590,9 +1706,9 @@ button.inspect-link-btn:hover:not(:disabled) {
   font-size: 0.62rem;
   font-weight: 650;
   letter-spacing: 0.02em;
-  color: #9a9a9a;
+  color: var(--text-muted);
   background: var(--chrome-float-bg);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 .inspect-table-row {
@@ -1600,17 +1716,17 @@ button.inspect-link-btn:hover:not(:disabled) {
 }
 
 .inspect-table-row:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 
 .inspect-table-row.is-expanded {
-  background: rgba(255, 255, 255, 0.05);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
 .inspect-table td {
   padding: 0.45rem 0.45rem;
   vertical-align: middle;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1629,7 +1745,7 @@ button.inspect-link-btn:hover:not(:disabled) {
   display: inline-block;
   margin-right: 0.25rem;
   vertical-align: middle;
-  color: #8a8a8a;
+  color: var(--text-muted);
   font-size: 1rem;
 }
 
@@ -1643,12 +1759,12 @@ button.inspect-link-btn:hover:not(:disabled) {
 .inspect-table-num {
   width: 18%;
   font-variant-numeric: tabular-nums;
-  color: #eee;
+  color: var(--text);
 }
 
 .inspect-table-attrs {
   width: 32%;
-  color: #a8a8a8;
+  color: var(--text-muted);
 }
 
 .inspect-table-meshes {
@@ -1656,7 +1772,7 @@ button.inspect-link-btn:hover:not(:disabled) {
 }
 
 .inspect-table-muted {
-  color: #777;
+  color: var(--text-muted);
 }
 
 button.inspect-table-mesh-btn,
@@ -1673,7 +1789,7 @@ button.inspect-table-mesh-btn,
   border: none;
   border-radius: 3px;
   background: transparent;
-  color: #7ad4b4;
+  color: var(--inspect-link-color);
   font: inherit;
   font-size: 0.66rem;
   font-weight: 500;
@@ -1693,17 +1809,17 @@ button.inspect-table-mesh-btn,
 
 button.inspect-table-mesh-btn:hover:not(:disabled),
 .inspect-table-mesh-btn.MuiButton-root:hover:not(:disabled) {
-  background: rgba(80, 175, 142, 0.14);
+  background: var(--inspect-link-bg);
   border-color: transparent;
-  color: #9be0c8;
+  color: var(--inspect-link-hover);
 }
 
 .inspect-table-detail td {
   padding: 0;
   white-space: normal;
   overflow: visible;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(0, 0, 0, 0.18);
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
 .hier-expand svg,
@@ -1745,15 +1861,15 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
 
 .hier-icon {
   font-size: 1rem;
-  color: #9aa;
+  color: var(--text-muted);
 }
 
 .hier-icon-mesh {
-  color: #5dcc7a;
+  color: var(--hier-mesh-color);
 }
 
 .hier-icon-group {
-  color: #8ab4f8;
+  color: var(--hier-group-color);
 }
 
 .hier-panel {
@@ -1794,7 +1910,7 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #aaa;
+  color: var(--text-muted);
   font-size: 0.95rem;
   line-height: 1;
   cursor: pointer;
@@ -1860,7 +1976,7 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   padding: 0;
   border: 0;
   background: transparent;
-  color: #888;
+  color: var(--text-muted);
   font-size: 1.15rem;
   line-height: 1;
 }
@@ -1870,7 +1986,7 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
 }
 
 .hier-expand:hover:not(:disabled):not(.is-empty) {
-  color: #ddd;
+  color: var(--text);
   background: transparent;
   border: 0;
 }
@@ -1880,26 +1996,26 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   align-items: center;
   justify-content: center;
   font-size: 1rem;
-  color: #9aa;
+  color: var(--text-muted);
 }
 
 .hier-icon-mesh {
-  color: #5dcc7a;
+  color: var(--hier-mesh-color);
 }
 
 .hier-icon-group {
-  color: #8ab4f8;
+  color: var(--hier-group-color);
 }
 
 .hier-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #e6e6e6;
+  color: var(--text);
 }
 
 .hier-count {
-  color: #888;
+  color: var(--text-muted);
 }
 
 .hier-eye,
@@ -1918,19 +2034,19 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: #888;
+  color: var(--text-muted);
   font-size: 0.95rem;
   line-height: 1;
 }
 
 .hier-copy:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
   border: 0;
-  color: #fff;
+  color: var(--text);
 }
 
 .hier-copy.is-copied {
-  color: #5dcc7a;
+  color: var(--hier-mesh-color);
 }
 
 .hier-eye {
@@ -1941,19 +2057,19 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: #bbb;
+  color: var(--text-muted);
   font-size: 1rem;
   line-height: 1;
 }
 
 .hier-eye.is-off {
-  color: #777;
+  opacity: 0.5;
 }
 
 .hier-eye:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
   border: 0;
-  color: #fff;
+  color: var(--text);
 }
 
 .empty {
@@ -1961,11 +2077,25 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.75rem;
   height: 100%;
   padding: 2rem;
-  color: #555;
   text-align: center;
+}
+
+.empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  max-width: min(26rem, 100%);
+  padding: 2rem 2.25rem;
+  border: 1px solid var(--chrome-float-border);
+  border-radius: var(--radius-lg, 16px);
+  background: var(--chrome-float-bg);
+  color: var(--text);
+  box-shadow: var(--chrome-float-shadow);
+  backdrop-filter: blur(var(--chrome-float-blur));
 }
 
 .empty-brand {
@@ -1988,14 +2118,14 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   font-size: 1.35rem;
   font-weight: 650;
   letter-spacing: 0.01em;
-  color: #f2f2f2;
+  color: var(--text);
 }
 
 .empty-hint {
   max-width: 22rem;
-  font-size: 0.78rem;
-  line-height: 1.4;
-  color: #777;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 
 .empty .model-pick-btn {
@@ -2103,7 +2233,8 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
 
 .convert-dropzone:hover:not(.is-disabled),
 .convert-dropzone:focus-visible {
-  outline: none;
+  outline: 2px solid var(--color-primary, var(--accent));
+  outline-offset: 2px;
   border-color: color-mix(in oklab, var(--color-primary, #ec7700) 55%, transparent);
   background: color-mix(in oklab, var(--color-primary, #ec7700) 8%, transparent);
   color: var(--color-base-content, var(--text));
@@ -2416,6 +2547,7 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   flex-direction: row-reverse;
   align-items: flex-start;
   gap: 8px;
+  max-width: calc(100% - 20px);
 }
 
 .scene-settings-toolbar {
@@ -2479,7 +2611,8 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
 }
 
 .scene-settings-panel {
-  width: min(320px, calc(100vw - 40px));
+  width: min(320px, calc(100% - 48px));
+  min-width: 0;
   max-height: min(420px, calc(100vh - 160px));
   overflow: auto;
   border: 1px solid var(--chrome-float-border);
@@ -2512,28 +2645,21 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
 }
 
 .viewport-info-hud {
-  position: absolute;
-  left: 56px;
-  top: 14px;
-  z-index: 4;
+  position: relative;
   pointer-events: none;
-  color: #fff;
-  font-size: 0.8125rem;
+  padding: 4px 10px;
+  border: 1px solid var(--chrome-float-border);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--chrome-float-bg);
+  color: var(--text);
+  box-shadow: var(--chrome-float-shadow);
+  backdrop-filter: blur(var(--chrome-float-blur));
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.4;
   letter-spacing: 0.01em;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: geometricPrecision;
-  text-shadow:
-    -1px -1px 0 rgba(0, 0, 0, 0.78),
-    1px -1px 0 rgba(0, 0, 0, 0.78),
-    -1px 1px 0 rgba(0, 0, 0, 0.78),
-    1px 1px 0 rgba(0, 0, 0, 0.78);
+  font-variant-numeric: tabular-nums;
   user-select: none;
-}
-
-.viewport-info-hud.is-shifted {
-  top: 52px;
 }
 
 .animation-playback-bar {
@@ -2545,8 +2671,8 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(36rem, calc(100% - 24px));
-  width: 36rem;
+  max-width: calc(100% - 24px);
+  width: min(28rem, calc(100% - 24px));
   padding: 6px 10px;
   border: 1px solid var(--chrome-float-border);
   border-radius: var(--chrome-float-radius);
@@ -2568,13 +2694,13 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
 }
 
 .animation-playback-clip {
-  flex: 0 1 9rem;
-  min-width: 6rem;
+  flex: 0 1 8.5rem;
+  min-width: 4.5rem;
 }
 
 .animation-playback-clip select {
   width: 100%;
-  max-width: 9rem;
+  max-width: 8.5rem;
   height: 28px;
   padding: 0 6px;
   border: 1px solid var(--chrome-float-border);
@@ -2586,7 +2712,7 @@ button.inspect-table-mesh-btn:hover:not(:disabled),
 
 .animation-playback-scrub {
   flex: 1 1 auto;
-  min-width: 4rem;
+  min-width: 3rem;
   margin: 0;
   accent-color: var(--accent, #ec7700);
 }
@@ -2855,17 +2981,15 @@ button.record-fab-mode:not(.MuiButtonBase-root) {
   }
 }
 
-/* Native buttons inside Preferences — no chrome outline/border */
+/* Native buttons inside Preferences — no chrome border; preserve keyboard focus ring */
 .prefs-modal button:not(.MuiButtonBase-root) {
   border: none;
-  outline: none;
   box-shadow: none;
 }
 
-.prefs-modal button:not(.MuiButtonBase-root):focus,
 .prefs-modal button:not(.MuiButtonBase-root):focus-visible {
-  outline: none;
-  box-shadow: none;
+  outline: 2px solid var(--color-primary, var(--accent));
+  outline-offset: -2px;
 }
 
 .prefs-header {
@@ -3012,10 +3136,9 @@ button.record-fab-mode:not(.MuiButtonBase-root) {
   background: color-mix(in oklab, var(--color-primary, var(--accent)) 20%, transparent);
 }
 
-.prefs-nav-item:focus,
 .prefs-nav-item:focus-visible {
-  outline: none;
-  box-shadow: none;
+  outline: 2px solid var(--color-primary, var(--accent));
+  outline-offset: -2px;
 }
 
 .prefs-nav-item .iconify {
@@ -3127,7 +3250,7 @@ button.record-fab-mode:not(.MuiButtonBase-root) {
 .prefs-row-desc {
   font-size: 0.75rem;
   line-height: 1.35;
-  opacity: 0.55;
+  color: var(--text-muted);
 }
 
 .prefs-row-control {
@@ -3226,6 +3349,17 @@ button.record-fab-mode:not(.MuiButtonBase-root) {
 .update-dialog-header-text {
   min-width: 0;
   flex: 1;
+}
+
+.update-dialog-close {
+  flex-shrink: 0;
+  margin-top: -0.2rem;
+  margin-right: -0.25rem;
+  color: var(--text-muted) !important;
+}
+
+.update-dialog-close:hover:not(:disabled) {
+  color: var(--text) !important;
 }
 
 .update-dialog-title {

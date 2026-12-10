@@ -12,17 +12,21 @@ import {
 } from '../config/lightingDefaults'
 import { Icon } from '../icons'
 import { useT, type MessageKey } from '../i18n'
+import type { ScenePanelId } from '../lib/panelCoordination'
 import type { ShadingMode } from '../lib/shadingMode'
 import { CameraProjectionIcon } from './CameraProjectionIcon'
 import { ShadingToolbar } from './ShadingToolbar'
 
-type PanelId = 'lighting' | 'camera' | null
+export type { ScenePanelId }
 
 type Props = {
   lighting: LightingSettings
   camera: CameraSettings
   shadingMode: ShadingMode
   disabled?: boolean
+  /** Optional controlled open panel state for narrow-viewport mutual exclusion. */
+  openPanel?: ScenePanelId
+  onOpenPanelChange?: (panel: ScenePanelId) => void
   onShadingModeChange: (mode: ShadingMode) => void
   onLightingChange: (patch: Partial<LightingSettings>) => void
   onLightingReset: () => void
@@ -53,6 +57,12 @@ function FieldRow({
   )
 }
 
+function formatNumDisplay(value: number, decimals: number): string {
+  if (!Number.isFinite(value)) return '0'
+  const rounded = Number(value.toFixed(decimals))
+  return Object.is(rounded, -0) ? '0' : String(rounded)
+}
+
 function NumInput({
   id,
   label,
@@ -61,6 +71,7 @@ function NumInput({
   step = 0.1,
   min,
   max,
+  decimals = 3,
   onChange,
 }: {
   id: string
@@ -70,8 +81,13 @@ function NumInput({
   step?: number
   min?: number
   max?: number
+  decimals?: number
   onChange: (value: number) => void
 }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const formatted = formatNumDisplay(value, decimals)
+
   return (
     <FieldRow id={id} label={label}>
       <TextField
@@ -79,11 +95,28 @@ function NumInput({
         type="number"
         size="small"
         disabled={disabled}
-        slotProps={{ htmlInput: { step, min, max } }}
-        value={value}
+        slotProps={{
+          htmlInput: {
+            step,
+            min,
+            max,
+            style: { fontVariantNumeric: 'tabular-nums' },
+          },
+        }}
+        value={editing ? draft : formatted}
+        onFocus={() => {
+          setEditing(true)
+          setDraft(formatted)
+        }}
+        onBlur={() => {
+          setEditing(false)
+        }}
         onChange={e => {
-          const n = Number(e.target.value)
-          onChange(Number.isFinite(n) ? n : value)
+          const raw = e.target.value
+          setDraft(raw)
+          if (raw.trim() === '') return
+          const n = Number(raw)
+          if (Number.isFinite(n)) onChange(n)
         }}
       />
     </FieldRow>
@@ -95,6 +128,8 @@ export const SceneSettingsPanels: FC<Props> = ({
   camera,
   shadingMode,
   disabled,
+  openPanel: controlledOpenPanel,
+  onOpenPanelChange,
   onShadingModeChange,
   onLightingChange,
   onLightingReset,
@@ -102,10 +137,16 @@ export const SceneSettingsPanels: FC<Props> = ({
   onCameraReset,
 }) => {
   const t = useT()
-  const [openPanel, setOpenPanel] = useState<PanelId>(null)
+  const [internalOpenPanel, setInternalOpenPanel] = useState<ScenePanelId>(null)
+  const openPanel = controlledOpenPanel !== undefined ? controlledOpenPanel : internalOpenPanel
 
-  const toggle = (id: Exclude<PanelId, null>) => {
-    setOpenPanel(prev => (prev === id ? null : id))
+  const setOpenPanel = (next: ScenePanelId) => {
+    if (controlledOpenPanel === undefined) setInternalOpenPanel(next)
+    onOpenPanelChange?.(next)
+  }
+
+  const toggle = (id: Exclude<ScenePanelId, null>) => {
+    setOpenPanel(openPanel === id ? null : id)
   }
 
   return (

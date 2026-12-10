@@ -78,6 +78,15 @@ export const UnlockModelDialog: FC<Props> = ({
           </h2>
           <p className="update-dialog-subtitle">{t('unlock.subtitle', { fileName })}</p>
         </div>
+        <IconButton
+          className="update-dialog-close"
+          size="small"
+          disabled={busy}
+          onClick={onCancel}
+          aria-label={t('common.close')}
+        >
+          <Icon icon="material-symbols:close" aria-hidden />
+        </IconButton>
       </header>
 
       <form onSubmit={handleSubmit}>
