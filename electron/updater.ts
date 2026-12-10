@@ -1,7 +1,5 @@
 import { app, type BrowserWindow } from 'electron'
 import type { AppUpdater } from 'electron-updater'
-import fs from 'node:fs'
-import path from 'node:path'
 import { translate, type Locale, type MessageKey } from '../src/i18n/messages'
 import type {
   UpdateProgressEvent,
@@ -56,18 +54,6 @@ function emitPrompt(prompt: UpdatePromptEvent) {
   getMainWindow()?.webContents.send('desktop:update-prompt', prompt)
 }
 
-function resolveGithubToken(): string | undefined {
-  const fromEnv = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim()
-  if (fromEnv) return fromEnv
-  try {
-    const tokenPath = path.join(app.getPath('userData'), 'github-update-token')
-    const raw = fs.readFileSync(tokenPath, 'utf8').trim()
-    return raw || undefined
-  } catch {
-    return undefined
-  }
-}
-
 function notesFromUpdateInfo(info: UpdateInfoLike): string {
   const rn = info.releaseNotes
   if (typeof rn === 'string' && rn.trim()) return rn.trim()
@@ -104,14 +90,12 @@ function compareVersions(left: string, right: string): number {
   return 0
 }
 
+/** Public repo: unauthenticated requests only (never ship or read tokens on user machines). */
 function githubReleaseHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
+  return {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'SwiftMesh',
   }
-  const token = resolveGithubToken()
-  if (token) headers.Authorization = `Bearer ${token}`
-  return headers
 }
 
 async function fetchLatestGithubRelease(): Promise<{
@@ -322,13 +306,11 @@ async function ensureConfigured(): Promise<AutoUpdater | null> {
   // Always require explicit user confirmation before downloading.
   updater.autoDownload = false
   updater.autoInstallOnAppQuit = true
-  const token = resolveGithubToken()
   updater.setFeedURL({
     provider: 'github',
     owner: 'somertang',
     repo: 'swiftmesh',
     private: false,
-    ...(token ? { token } : {}),
   })
   wireEvents(updater)
   return updater

@@ -4,7 +4,34 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import {
+  asAllowedDefaultAppExt,
+  asAbsolutePath,
+  asBinary,
+  asBoundedText,
+  asDefaultName,
+  asOptionalAbsolutePath,
+  asRecordingImagesOptions,
+  asWatchedPaths,
+  isExecutableLikePath,
+  isHttpUrl,
+  isRecordingExportFormat,
+  isRecordingQuality,
+  isRecordingSessionFormat,
+  isSafeOpenFileExtension,
+  isUrlWithinAppBase,
+  isValidFps,
+  isValidFrameCount,
+  isValidFrameIndex,
+  isWindowMenuAction,
+  MAX_CLIPBOARD_TEXT_LENGTH,
+  MAX_FRAME_BYTES,
+  MAX_MODEL_EXPORT_BYTES,
+  MAX_RECORDING_BLOB_BYTES,
+  MAX_RECORDING_FRAMES,
+  MAX_RECORDING_SESSIONS,
+} from './ipcValidation'
 import {
   convertWebmToMp4,
   encodePngFramesToMp4,
@@ -90,6 +117,7 @@ function t(key: MessageKey, vars?: Record<string, string | number>) {
 }
 
 type RecordingSession = {
+  senderId: number
   tempDir: string
   framesDir: string
   /** Grayscale mask PNGs (JPEG + no background). */
@@ -99,6 +127,7 @@ type RecordingSession = {
   quality: RecordingQuality
   fps: number
   images?: RecordingImagesOptions
+  receivedFrames: number
 }
 
 const recordingSessions = new Map<string, RecordingSession>()
@@ -594,6 +623,39 @@ function resolveIndexHtml() {
   return path.join(__dirname, '../dist/index.html')
 }
 
+function getAppBaseUrl(): string {
+  const isDev = !app.isPackaged
+  const devUrl = isDev ? process.env.VITE_DEV_SERVER_URL : undefined
+  if (devUrl) return devUrl
+  return pathToFileURL(path.dirname(resolveIndexHtml())).href
+}
+
+function assertTrustedMainSender(event: Electron.IpcMainInvokeEvent): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    throw new Error('Rejected IPC: no active main window')
+  }
+  if (event.sender !== mainWindow.webContents) {
+    throw new Error('Rejected IPC: untrusted sender')
+  }
+  if (event.senderFrame !== mainWindow.webContents.mainFrame) {
+    throw new Error('Rejected IPC: non-main frame sender')
+  }
+  const frameUrl = event.senderFrame?.url ?? ''
+  if (!isUrlWithinAppBase(frameUrl, getAppBaseUrl())) {
+    throw new Error('Rejected IPC: untrusted origin')
+  }
+}
+
+function handleMainIpc<Args extends unknown[], Result>(
+  channel: string,
+  handler: (event: Electron.IpcMainInvokeEvent, ...args: Args) => Promise<Result> | Result
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    assertTrustedMainSender(event)
+    return handler(event, ...(args as Args))
+  })
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -620,8 +682,28 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
+  })
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isHttpUrl(url)) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isUrlWithinAppBase(url, getAppBaseUrl())) {
+      event.preventDefault()
+      if (isHttpUrl(url)) {
+        void shell.openExternal(url)
+      }
+    }
+  })
+
+  mainWindow.webContents.on('will-attach-webview', event => {
+    event.preventDefault()
   })
 
   // Only use Vite dev server while unpackaged. Never trust env in installed builds
@@ -731,30 +813,36 @@ app.on('will-quit', () => {
   cleanupAllRecordingSessions()
 })
 
-ipcMain.handle('desktop:open-model', async () => openModelDialog())
-ipcMain.handle('desktop:open-glb', async () => openModelDialog())
-ipcMain.handle('desktop:take-pending-open-paths', async () => takePendingShellModelPaths())
+handleMainIpc('desktop:open-model', async () => openModelDialog())
+handleMainIpc('desktop:open-glb', async () => openModelDialog())
+handleMainIpc('desktop:take-pending-open-paths', async () => takePendingShellModelPaths())
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:unlock-model',
   async (_event, payload: { path?: string; password?: string }) => {
-    const filePath = typeof payload?.path === 'string' ? payload.path.trim() : ''
-    const password = typeof payload?.password === 'string' ? payload.password : ''
-    if (!filePath) return { ok: false as const, reason: 'Missing path' }
+    const filePath = asAbsolutePath(payload?.path)
+    const password = asBoundedText(payload?.password, 1024)
+    if (!filePath) return { ok: false as const, reason: 'Invalid path' }
     if (!password) return { ok: false as const, reason: 'Missing password' }
     return unlockModelFile(filePath, password, notifyRecentPathsChanged)
   }
 )
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:encrypt-model',
   async (
     _event,
     payload: { sourcePath?: string; password?: string; permissions?: ModelPermissions }
   ) => {
+    const sourcePath = asAbsolutePath(payload?.sourcePath)
+    const password = asBoundedText(payload?.password, 1024)
+    if (!sourcePath || !isModelFileName(sourcePath)) {
+      return { ok: false as const, reason: 'Invalid source path' }
+    }
+    if (!password) return { ok: false as const, reason: 'Missing password' }
     return encryptModelFile({
-      sourcePath: payload?.sourcePath ?? '',
-      password: payload?.password ?? '',
+      sourcePath,
+      password,
       permissions: normalizePermissions(payload?.permissions),
       win: mainWindow,
       t,
@@ -762,7 +850,7 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle('desktop:set-content-protection', async (_event, enabled: unknown) => {
+handleMainIpc('desktop:set-content-protection', async (_event, enabled: unknown) => {
   const on = Boolean(enabled)
   try {
     mainWindow?.setContentProtection(on)
@@ -771,30 +859,54 @@ ipcMain.handle('desktop:set-content-protection', async (_event, enabled: unknown
   }
 })
 
-ipcMain.handle('desktop:write-clipboard-text', async (_event, text: string) => {
-  clipboard.writeText(typeof text === 'string' ? text : String(text ?? ''))
+handleMainIpc('desktop:write-clipboard-text', async (_event, text: string) => {
+  const safeText = asBoundedText(text, MAX_CLIPBOARD_TEXT_LENGTH)
+  if (safeText === null) return
+  clipboard.writeText(safeText)
 })
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:start-recording-session',
-  async (_event, payload: StartRecordingSessionPayload) => {
+  async (event, payload: StartRecordingSessionPayload) => {
     if (!mainWindow) return { ok: false as const, reason: 'No window' }
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false as const, reason: 'Invalid recording payload.' }
+    }
+    if (recordingSessions.size >= MAX_RECORDING_SESSIONS) {
+      return { ok: false as const, reason: 'Too many active recording sessions.' }
+    }
+    if (!isRecordingSessionFormat(payload.format)) {
+      return { ok: false as const, reason: 'Invalid recording format.' }
+    }
+    if (!isRecordingQuality(payload.quality)) {
+      return { ok: false as const, reason: 'Invalid recording quality.' }
+    }
+    if (!isValidFps(payload.fps)) {
+      return { ok: false as const, reason: 'Invalid recording FPS.' }
+    }
+    const sourcePath = asOptionalAbsolutePath(payload.sourcePath)
+    if (sourcePath === null) {
+      return { ok: false as const, reason: 'Invalid source path.' }
+    }
+    const defaultName = asDefaultName(payload.defaultName, 'turntable')
 
+    let validatedImages: RecordingImagesOptions | undefined
     if (payload.format === 'images') {
       const denied = denyUnlessAllowed(
-        payload.sourcePath,
+        sourcePath || undefined,
         p => p.allowRecordImages,
         'permission-denied'
       )
       if (denied) return { ok: false as const, reason: denied }
 
-      const images = payload.images
-      if (!images || (!images.exportSequence && !images.exportAtlas)) {
-        return { ok: false as const, reason: 'Images export requires sequence and/or atlas.' }
+      const images = asRecordingImagesOptions(payload.images)
+      if (!images) {
+        return { ok: false as const, reason: 'Invalid images export options.' }
       }
+      validatedImages = images
     } else {
       const denied = denyUnlessAllowed(
-        payload.sourcePath,
+        sourcePath || undefined,
         p => p.allowRecordVideo,
         'permission-denied'
       )
@@ -806,14 +918,13 @@ ipcMain.handle(
     const framesDir = path.join(tempDir, 'frames')
     await fs.mkdir(framesDir, { recursive: true })
 
-    const images = payload.images
     const wantsMask =
       payload.format === 'images' &&
-      images != null &&
+      validatedImages != null &&
       needsExportMask({
-        imageFormat: images.imageFormat,
-        exportBackground: images.exportBackground,
-        jpegNoBgMode: images.jpegNoBgMode,
+        imageFormat: validatedImages.imageFormat,
+        exportBackground: validatedImages.exportBackground,
+        jpegNoBgMode: validatedImages.jpegNoBgMode,
       })
     const masksDir = wantsMask ? path.join(tempDir, 'masks') : undefined
     if (masksDir) {
@@ -821,63 +932,93 @@ ipcMain.handle(
     }
 
     recordingSessions.set(sessionId, {
+      senderId: event.sender.id,
       tempDir,
       framesDir,
       masksDir,
-      defaultName: payload.defaultName,
+      defaultName,
       format: payload.format,
       quality: payload.quality,
       fps: payload.fps,
-      images: payload.images,
+      images: validatedImages,
+      receivedFrames: 0,
     })
 
     return { ok: true as const, sessionId }
   }
 )
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:append-recording-frame',
-  async (_event, payload: AppendRecordingFramePayload) => {
+  async (event, payload: AppendRecordingFramePayload) => {
+    if (!payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string') {
+      throw new Error('Invalid frame payload')
+    }
     const session = recordingSessions.get(payload.sessionId)
-    if (!session) throw new Error('Unknown recording session')
-    if (!Number.isInteger(payload.index) || payload.index < 0) {
+    if (!session || session.senderId !== event.sender.id) {
+      throw new Error('Unknown recording session')
+    }
+    if (!isValidFrameIndex(payload.index)) {
       throw new Error(`Invalid frame index: ${String(payload.index)}`)
+    }
+    if (session.receivedFrames >= MAX_RECORDING_FRAMES) {
+      throw new Error('Recording frame limit exceeded')
+    }
+    const frameBytes = asBinary(payload.data, MAX_FRAME_BYTES)
+    if (!frameBytes) {
+      throw new Error('Invalid frame data')
     }
 
     const indexStr = String(payload.index).padStart(6, '0')
     const framePath = path.join(session.framesDir, `frame_${indexStr}.png`)
-    await fs.writeFile(framePath, Buffer.from(payload.data))
-    if (payload.maskData && session.masksDir) {
+    await fs.writeFile(framePath, frameBytes)
+    if (payload.maskData !== undefined && session.masksDir) {
+      const maskBytes = asBinary(payload.maskData, MAX_FRAME_BYTES)
+      if (!maskBytes) {
+        throw new Error('Invalid mask frame data')
+      }
       const maskPath = path.join(session.masksDir, `frame_${indexStr}_mask.png`)
-      await fs.writeFile(maskPath, Buffer.from(payload.maskData))
+      await fs.writeFile(maskPath, maskBytes)
     }
+    session.receivedFrames += 1
   }
 )
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:abort-recording-session',
-  async (_event, sessionId: string) => {
+  async (event, sessionId: string) => {
     if (typeof sessionId !== 'string' || !sessionId) return
+    const session = recordingSessions.get(sessionId)
+    if (!session || session.senderId !== event.sender.id) return
     await abortRecordingSessionById(sessionId)
   }
 )
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:finish-recording-session',
-  async (_event, payload: FinishRecordingSessionPayload) => {
+  async (event, payload: FinishRecordingSessionPayload) => {
     if (!mainWindow) return { ok: false as const, reason: 'No window' }
+    if (!payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string') {
+      return { ok: false as const, reason: 'Invalid finish payload.' }
+    }
 
     const session = recordingSessions.get(payload.sessionId)
-    if (!session) return { ok: false as const, reason: 'Unknown recording session' }
+    if (!session || session.senderId !== event.sender.id) {
+      return { ok: false as const, reason: 'Unknown recording session' }
+    }
 
     try {
       const { tempDir, framesDir, defaultName, format, quality, fps, images } = session
-      const outputFps = payload.fps > 0 ? payload.fps : fps
-      if (!Number.isFinite(outputFps) || outputFps <= 0 || outputFps > 240) {
+      const outputFps = typeof payload.fps === 'number' && payload.fps > 0 ? payload.fps : fps
+      if (!isValidFps(outputFps)) {
         return { ok: false as const, reason: 'Invalid recording FPS.' }
       }
-      if (!Number.isInteger(payload.frameCount) || payload.frameCount <= 0) {
+      if (!isValidFrameCount(payload.frameCount)) {
         return { ok: false as const, reason: 'No frames captured; recording failed.' }
+      }
+      const outputDir = asOptionalAbsolutePath(payload.outputDir)
+      if (outputDir === null) {
+        return { ok: false as const, reason: 'Invalid output directory.' }
       }
 
       const sendProgress = (stage: string, percent: number) => {
@@ -890,7 +1031,7 @@ ipcMain.handle(
         }
         const base = await resolveImagesOutputBase({
           defaultName,
-          outputDir: payload.outputDir,
+          outputDir: outputDir || undefined,
         })
         if (!base) {
           return { ok: false as const, reason: 'canceled' }
@@ -942,7 +1083,7 @@ ipcMain.handle(
       const chosenPath = await resolveRecordingSavePath({
         defaultName,
         format,
-        outputDir: payload.outputDir,
+        outputDir: outputDir || undefined,
       })
       if (!chosenPath) {
         return { ok: false as const, reason: 'canceled' }
@@ -975,12 +1116,33 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:save-recording',
   async (_event, payload: SaveRecordingPayload) => {
     if (!mainWindow) return { ok: false as const, reason: 'No window' }
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false as const, reason: 'Invalid recording payload.' }
+    }
+    if (!isRecordingExportFormat(payload.format)) {
+      return { ok: false as const, reason: 'Invalid recording format.' }
+    }
+    if (!isRecordingQuality(payload.quality)) {
+      return { ok: false as const, reason: 'Invalid recording quality.' }
+    }
+    const sourcePath = asOptionalAbsolutePath(payload.sourcePath)
+    if (sourcePath === null) {
+      return { ok: false as const, reason: 'Invalid source path.' }
+    }
+    const outputDir = asOptionalAbsolutePath(payload.outputDir)
+    if (outputDir === null) {
+      return { ok: false as const, reason: 'Invalid output directory.' }
+    }
+    const rawBytes = asBinary(payload.data, MAX_RECORDING_BLOB_BYTES)
+    if (!rawBytes) {
+      return { ok: false as const, reason: 'Invalid recording data.' }
+    }
     const denied = denyUnlessAllowed(
-      payload?.sourcePath,
+      sourcePath || undefined,
       p => p.allowRecordVideo,
       'permission-denied'
     )
@@ -988,16 +1150,20 @@ ipcMain.handle(
 
     const format = payload.format
     const chosenPath = await resolveRecordingSavePath({
-      defaultName: payload.defaultName,
+      defaultName: asDefaultName(payload.defaultName, 'turntable'),
       format,
-      outputDir: payload.outputDir,
+      outputDir: outputDir || undefined,
     })
     if (!chosenPath) {
       return { ok: false as const, reason: 'canceled' }
     }
 
     try {
-      const paths = await saveRecordingFiles(payload.data, format, payload.quality, chosenPath)
+      const arrayBuf = rawBytes.buffer.slice(
+        rawBytes.byteOffset,
+        rawBytes.byteOffset + rawBytes.byteLength
+      ) as ArrayBuffer
+      const paths = await saveRecordingFiles(arrayBuf, format, payload.quality, chosenPath)
       const primary = paths.find(p => p.endsWith('.mp4')) ?? paths[0]!
       return { ok: true as const, path: primary, paths }
     } catch (error) {
@@ -1007,16 +1173,17 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:pick-images-output-base',
   async (_event, payload: { defaultName?: string; outputDir?: string }) => {
-    const defaultName = typeof payload?.defaultName === 'string' ? payload.defaultName : 'export'
-    const outputDir = typeof payload?.outputDir === 'string' ? payload.outputDir : ''
+    const defaultName = asDefaultName(payload?.defaultName, 'export')
+    const outputDir = asOptionalAbsolutePath(payload?.outputDir)
+    if (outputDir === null) return null
     return resolveImagesOutputBase({ defaultName, outputDir })
   }
 )
 
-ipcMain.handle('desktop:choose-recording-output-dir', async () => {
+handleMainIpc('desktop:choose-recording-output-dir', async () => {
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, {
     title: t('record.outputDir.chooseTitle'),
@@ -1026,15 +1193,15 @@ ipcMain.handle('desktop:choose-recording-output-dir', async () => {
   return result.filePaths[0]
 })
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:write-recording-manifest',
   async (
     _event,
     payload: { outputDir: string; fileName: string; json: string }
   ): Promise<{ ok: true; path: string } | { ok: false; reason: string }> => {
-    const outputDir = typeof payload?.outputDir === 'string' ? payload.outputDir.trim() : ''
+    const outputDir = asAbsolutePath(payload?.outputDir)
     const fileName = typeof payload?.fileName === 'string' ? payload.fileName.trim() : ''
-    const json = typeof payload?.json === 'string' ? payload.json : ''
+    const json = asBoundedText(payload?.json, 4 * 1024 * 1024)
     if (!outputDir || !(await isWritableDirectory(outputDir))) {
       return { ok: false as const, reason: 'Invalid output directory' }
     }
@@ -1043,6 +1210,9 @@ ipcMain.handle(
     }
     if (!fileName.toLowerCase().endsWith('.json')) {
       return { ok: false as const, reason: 'Manifest must be a .json file' }
+    }
+    if (json === null) {
+      return { ok: false as const, reason: 'Invalid JSON payload' }
     }
     try {
       JSON.parse(json)
@@ -1055,7 +1225,7 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle(
+handleMainIpc(
   'desktop:save-model-file',
   async (
     _event,
@@ -1068,26 +1238,26 @@ ipcMain.handle(
     }
   ): Promise<{ ok: true; path: string } | { ok: false; reason: string }> => {
     if (!mainWindow) return { ok: false as const, reason: 'No window' }
+    const sourcePath = asOptionalAbsolutePath(payload?.sourcePath)
+    if (sourcePath === null) {
+      return { ok: false as const, reason: 'Invalid source path' }
+    }
     const denied = denyUnlessAllowed(
-      payload?.sourcePath,
+      sourcePath || undefined,
       p => p.allowExport,
       'permission-denied'
     )
     if (denied) return { ok: false as const, reason: denied }
-    const defaultName = typeof payload?.defaultName === 'string' ? payload.defaultName.trim() : ''
+    const defaultName = asDefaultName(payload?.defaultName, 'model')
     const format = payload?.format === 'gltf' ? 'gltf' : 'glb'
     const dialogTitle =
       typeof payload?.dialogTitle === 'string' && payload.dialogTitle.trim()
-        ? payload.dialogTitle.trim()
+        ? payload.dialogTitle.trim().slice(0, 128)
         : t('decimate.saveDialogTitle')
     const filterName =
       format === 'gltf' ? t('menu.filterGltf') : t('decimate.filterGlb')
-    const raw = payload?.data as ArrayBuffer | Buffer | Uint8Array | undefined
-    let bytes: Buffer | null = null
-    if (raw instanceof ArrayBuffer) bytes = Buffer.from(raw)
-    else if (Buffer.isBuffer(raw)) bytes = raw
-    else if (raw instanceof Uint8Array) bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
-    if (!bytes || bytes.byteLength === 0) {
+    const bytes = asBinary(payload?.data, MAX_MODEL_EXPORT_BYTES)
+    if (!bytes) {
       return { ok: false as const, reason: 'Empty file' }
     }
     const stem = (defaultName.replace(/\.[^.]+$/, '') || 'model').replace(/[<>:"/\\|?*]/g, '_')
@@ -1113,7 +1283,7 @@ ipcMain.handle(
   }
 )
 
-ipcMain.handle('desktop:choose-cache-dir', async () => {
+handleMainIpc('desktop:choose-cache-dir', async () => {
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, {
     title: t('prefs.cacheDir.chooseTitle'),
@@ -1123,84 +1293,91 @@ ipcMain.handle('desktop:choose-cache-dir', async () => {
   return result.filePaths[0]
 })
 
-ipcMain.handle('desktop:set-cache-dir', async (_event, dir: string) => {
-  appCacheDir = typeof dir === 'string' ? dir.trim() : ''
+handleMainIpc('desktop:set-cache-dir', async (_event, dir: string) => {
+  const safeDir = asOptionalAbsolutePath(dir)
+  if (safeDir === null) return
+  appCacheDir = safeDir
 })
 
-ipcMain.handle('desktop:set-watched-model-paths', async (_event, paths: string[]) => {
-  syncModelWatchers(Array.isArray(paths) ? paths : [], () => mainWindow)
+handleMainIpc('desktop:set-watched-model-paths', async (_event, paths: string[]) => {
+  const safePaths = asWatchedPaths(paths).filter(isModelFileName)
+  syncModelWatchers(safePaths, () => mainWindow)
 })
 
-ipcMain.handle('desktop:read-model-path', async (_event, filePath: string) => {
-  return readModelFileAndRemember(filePath)
+handleMainIpc('desktop:read-model-path', async (_event, filePath: string) => {
+  const safePath = asAbsolutePath(filePath)
+  if (!safePath || !isModelFileName(safePath)) {
+    throw new Error('Invalid model path')
+  }
+  return readModelFileAndRemember(safePath)
 })
 
-ipcMain.handle('desktop:read-glb-path', async (_event, filePath: string) => {
-  return readModelFileAndRemember(filePath)
+handleMainIpc('desktop:read-glb-path', async (_event, filePath: string) => {
+  const safePath = asAbsolutePath(filePath)
+  if (!safePath || !isModelFileName(safePath)) {
+    throw new Error('Invalid model path')
+  }
+  return readModelFileAndRemember(safePath)
 })
 
-ipcMain.handle('desktop:remember-recent-path', async (_event, filePath: string) => {
-  await addRecentPath(filePath)
+handleMainIpc('desktop:remember-recent-path', async (_event, filePath: string) => {
+  const safePath = asAbsolutePath(filePath)
+  if (!safePath || !isModelFileName(safePath)) return
+  await addRecentPath(safePath)
   notifyRecentPathsChanged()
 })
 
-ipcMain.handle('desktop:get-recent-paths', async () => loadRecentPaths())
+handleMainIpc('desktop:get-recent-paths', async () => loadRecentPaths())
 
-ipcMain.handle('desktop:set-recent-max', async (_event, max: number) => {
+handleMainIpc('desktop:set-recent-max', async (_event, max: number) => {
   const paths = await setRecentMax(max)
   notifyRecentPathsChanged()
   return paths
 })
 
-ipcMain.handle('desktop:clear-recent-paths', async () => {
+handleMainIpc('desktop:clear-recent-paths', async () => {
   const paths = await clearRecentPaths()
   notifyRecentPathsChanged()
   return paths
 })
 
-ipcMain.handle('desktop:window-menu-action', async (_event, action: WindowMenuAction) => {
+handleMainIpc('desktop:window-menu-action', async (_event, action: WindowMenuAction) => {
+  if (!isWindowMenuAction(action)) return
   await runWindowMenuAction(action)
 })
 
-ipcMain.handle('desktop:check-for-updates', async () => {
+handleMainIpc('desktop:check-for-updates', async () => {
   await checkForAppUpdates({ silent: false })
 })
 
-ipcMain.handle('desktop:get-app-version', async () => getAppVersion())
+handleMainIpc('desktop:get-app-version', async () => getAppVersion())
 
-ipcMain.handle('desktop:get-update-status', async () => getUpdateStatus())
+handleMainIpc('desktop:get-update-status', async () => getUpdateStatus())
 
-ipcMain.handle('desktop:install-update', async () => quitAndInstallUpdate())
+handleMainIpc('desktop:install-update', async () => quitAndInstallUpdate())
 
-ipcMain.handle('desktop:download-update', async () => {
+handleMainIpc('desktop:download-update', async () => {
   const result = await downloadPendingUpdate()
   return result.ok === true
 })
 
-ipcMain.handle('desktop:dismiss-update', async () => {
+handleMainIpc('desktop:dismiss-update', async () => {
   dismissPendingUpdate()
 })
 
-ipcMain.handle('desktop:set-auto-update-enabled', async (_event, enabled: boolean) => {
+handleMainIpc('desktop:set-auto-update-enabled', async (_event, enabled: boolean) => {
   setAutoUpdateEnabled(enabled === true)
   if (enabled === true && app.isPackaged && process.platform !== 'darwin') {
     void checkForAppUpdates({ silent: true })
   }
 })
 
-ipcMain.handle('desktop:open-external-url', async (_event, url: string) => {
-  if (typeof url !== 'string') return
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return
-  await shell.openExternal(parsed.toString())
+handleMainIpc('desktop:open-external-url', async (_event, url: string) => {
+  if (typeof url !== 'string' || !isHttpUrl(url)) return
+  await shell.openExternal(new URL(url).toString())
 })
 
-ipcMain.handle('desktop:get-window-chrome', async () => {
+handleMainIpc('desktop:get-window-chrome', async () => {
   const platform =
     process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'linux'
   return {
@@ -1212,28 +1389,40 @@ ipcMain.handle('desktop:get-window-chrome', async () => {
   }
 })
 
-ipcMain.handle('desktop:set-locale', async (_event, locale: string) => {
+handleMainIpc('desktop:set-locale', async (_event, locale: string) => {
   if (!isLocale(locale)) return
   applyAppLocale(locale)
 })
 
-ipcMain.handle('desktop:set-preview-theme', async (_event, theme: string) => {
+handleMainIpc('desktop:set-preview-theme', async (_event, theme: string) => {
   if (!isPreviewTheme(theme)) return
 })
 
-ipcMain.handle('desktop:open-default-apps-settings', async (_event, ext?: string) => {
-  await openDefaultAppsSettings(typeof ext === 'string' ? ext : undefined)
+handleMainIpc('desktop:open-default-apps-settings', async (_event, ext?: string) => {
+  await openDefaultAppsSettings(asAllowedDefaultAppExt(ext))
 })
 
-ipcMain.handle('desktop:show-item-in-folder', async (_event, filePath: string) => {
-  shell.showItemInFolder(filePath)
+handleMainIpc('desktop:show-item-in-folder', async (_event, filePath: string) => {
+  const safePath = asAbsolutePath(filePath)
+  if (!safePath) return
+  shell.showItemInFolder(safePath)
 })
 
-ipcMain.handle('desktop:open-path', async (_event, filePath: string) => {
-  if (typeof filePath !== 'string' || !filePath.trim()) {
+handleMainIpc('desktop:open-path', async (_event, filePath: string) => {
+  const safePath = asAbsolutePath(filePath)
+  if (!safePath) {
     return { ok: false as const, reason: 'Invalid path' }
   }
-  const errorMessage = await shell.openPath(filePath)
+  let stat: Awaited<ReturnType<typeof fs.stat>>
+  try {
+    stat = await fs.stat(safePath)
+  } catch {
+    return { ok: false as const, reason: 'Path does not exist' }
+  }
+  if (!stat.isDirectory() && (isExecutableLikePath(safePath) || !isSafeOpenFileExtension(safePath))) {
+    return { ok: false as const, reason: 'Unsupported or unsafe file type' }
+  }
+  const errorMessage = await shell.openPath(safePath)
   if (errorMessage) {
     return { ok: false as const, reason: errorMessage }
   }
