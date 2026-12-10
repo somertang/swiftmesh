@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+### Added
+
+- **Engineering guardrails & CI:** Added GitHub Actions CI (`ci.yml`) running `typecheck`, `lint`, `test`, and `build`; added `verify` gate to `release.yml`; expanded TypeScript coverage (`tsconfig.electron.json`, `tsconfig.test.json`), ESLint 9 flat config (`eslint.config.mjs`), and new unit tests for glTF export isolation, Object3D disposal, `.smsh` scrypt bounds, and permissions.
+- **Bilingual documentation:** Redesigned `README.md` with visual feature showcases and inline demos, and added `README.zh-CN.md` with cross-linked EN / 简体中文 navigation.
+
+### Changed
+
+- **Performance & memory management:** Added centralized Three.js resource disposal (`disposeObject3D`), reused offscreen render/stencil resources and IBL textures, decoupled `AnimationPlaybackBar` updates from full scene re-renders, optimized `ObjectTransformGizmo` / `NavGizmo` hot paths, and made `extractTextures` previews lazy.
+- **Modular architecture:** Split `electron/modelFiles.ts` from `electron/main.ts`, decomposed `ViewerScene.tsx` into `src/components/viewer/*`, decomposed `PreferencesModal.tsx` into `src/components/preferences/*`, extracted `useRecordingWorkflow.ts` from `App.tsx`, and consolidated shared texture slot, visibility, path, ffmpeg, and atlas helpers.
+
+### Fixed
+
+- **Security & data integrity:** Hardened `.smsh` scrypt parameter bounds, bundle limits, fail-closed expiration checks, and symlink-safe permission tracking; isolated exported glTF material/texture mutations and KTX2 transcoding paths; enforced atomic recording frame swaps, IPC abort cleanup, and decimation race-condition guards.
+
+### Unchanged
+
+- **CI releases:** GitHub Actions still builds Windows and macOS on version tags; after the `verify` job and both platform builds finish, release notes are synced from CHANGELOG onto the GitHub Release.
+
 ## [0.4.2] - 2026-09-22
 
 ### Added
