@@ -50,7 +50,7 @@
     "@emotion/styled": "^11.14.1",
     "@eslint/js": "^9.25.0",
     "@iconify/react": "^6.0.2",
-    "@mui/material": "^9.2.0",
+    "@mui/material": "^9.6.0",
     "@mui/x-date-pickers": "^9.11.0",
     "@react-three/drei": "^10.7.5",
     "@react-three/fiber": "^9.1.2",
