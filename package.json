@@ -63,7 +63,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "dayjs": "^1.11.23",
     "dompurify": "^3.4.12",
-    "electron": "^35.1.2",
+    "electron": "^45.6.1",
     "electron-builder": "^26.0.12",
     "eslint": "^9.25.0",
     "eslint-plugin-react-hooks": "^7.1.1",
