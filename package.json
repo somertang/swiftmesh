@@ -54,7 +54,7 @@
     "@mui/x-date-pickers": "^9.11.0",
     "@react-three/drei": "^10.7.5",
     "@react-three/fiber": "^9.1.2",
-    "@tailwindcss/vite": "^4.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^22.15.0",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
