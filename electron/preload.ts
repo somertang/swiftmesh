@@ -17,17 +17,25 @@ import type {
   WindowChromeInfo,
   WindowMenuAction,
 } from '../src/desktopTypes'
+import { IPC_EVENT, IPC_INVOKE, type IpcEventChannel } from './ipcChannels'
+
+function subscribeEvent<T>(channel: IpcEventChannel, handler: (data: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, data: T) => handler(data)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+function subscribeSignal(channel: IpcEventChannel, handler: () => void): () => void {
+  const listener = () => handler()
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
 
 const desktop: DesktopApi = {
-  openModel: (): Promise<OpenModelResult | null> => ipcRenderer.invoke('desktop:open-model'),
+  openModel: (): Promise<OpenModelResult | null> => ipcRenderer.invoke(IPC_INVOKE.openModel),
 
   readModelPath: (filePath: string): Promise<OpenModelResult> =>
-    ipcRenderer.invoke('desktop:read-model-path', filePath),
-
-  openGlb: (): Promise<OpenModelResult | null> => ipcRenderer.invoke('desktop:open-model'),
-
-  readGlbPath: (filePath: string): Promise<OpenModelResult> =>
-    ipcRenderer.invoke('desktop:read-model-path', filePath),
+    ipcRenderer.invoke(IPC_INVOKE.readModelPath, filePath),
 
   unlockModel: (payload: {
     path: string
@@ -35,207 +43,143 @@ const desktop: DesktopApi = {
   }): Promise<
     | { ok: true; model: OpenedModel }
     | { ok: false; reason: 'bad-password' | 'expired' | string }
-  > => ipcRenderer.invoke('desktop:unlock-model', payload),
+  > => ipcRenderer.invoke(IPC_INVOKE.unlockModel, payload),
 
   encryptModel: (payload: {
     sourcePath: string
     password: string
     permissions: ModelPermissions
   }): Promise<{ ok: true; path: string } | { ok: false; reason: string }> =>
-    ipcRenderer.invoke('desktop:encrypt-model', payload),
+    ipcRenderer.invoke(IPC_INVOKE.encryptModel, payload),
 
   setContentProtection: (enabled: boolean): Promise<void> =>
-    ipcRenderer.invoke('desktop:set-content-protection', enabled),
+    ipcRenderer.invoke(IPC_INVOKE.setContentProtection, enabled),
+
+  releaseProtectedSession: (sessionId: string): Promise<void> =>
+    ipcRenderer.invoke(IPC_INVOKE.releaseProtectedSession, sessionId),
 
   writeClipboardText: (text: string): Promise<void> =>
-    ipcRenderer.invoke('desktop:write-clipboard-text', text),
+    ipcRenderer.invoke(IPC_INVOKE.writeClipboardText, text),
 
   saveRecording: (payload: SaveRecordingPayload): Promise<SaveRecordingResult> =>
-    ipcRenderer.invoke('desktop:save-recording', payload),
+    ipcRenderer.invoke(IPC_INVOKE.saveRecording, payload),
 
-  startRecordingSession: (payload: StartRecordingSessionPayload): Promise<StartRecordingSessionResult> =>
-    ipcRenderer.invoke('desktop:start-recording-session', payload),
+  startRecordingSession: (
+    payload: StartRecordingSessionPayload
+  ): Promise<StartRecordingSessionResult> =>
+    ipcRenderer.invoke(IPC_INVOKE.startRecordingSession, payload),
 
   appendRecordingFrame: (payload: AppendRecordingFramePayload): Promise<void> =>
-    ipcRenderer.invoke('desktop:append-recording-frame', payload),
+    ipcRenderer.invoke(IPC_INVOKE.appendRecordingFrame, payload),
 
   finishRecordingSession: (payload: FinishRecordingSessionPayload): Promise<SaveRecordingResult> =>
-    ipcRenderer.invoke('desktop:finish-recording-session', payload),
+    ipcRenderer.invoke(IPC_INVOKE.finishRecordingSession, payload),
 
   abortRecordingSession: (sessionId: string): Promise<void> =>
-    ipcRenderer.invoke('desktop:abort-recording-session', sessionId),
+    ipcRenderer.invoke(IPC_INVOKE.abortRecordingSession, sessionId),
 
   chooseRecordingOutputDir: (): Promise<string | null> =>
-    ipcRenderer.invoke('desktop:choose-recording-output-dir'),
+    ipcRenderer.invoke(IPC_INVOKE.chooseRecordingOutputDir),
 
   pickImagesOutputBase: (payload: {
     defaultName: string
     outputDir?: string
   }): Promise<{ dir: string; stem: string } | null> =>
-    ipcRenderer.invoke('desktop:pick-images-output-base', payload),
+    ipcRenderer.invoke(IPC_INVOKE.pickImagesOutputBase, payload),
 
   writeRecordingManifest: (payload: {
     outputDir: string
     fileName: string
     json: string
   }): Promise<{ ok: true; path: string } | { ok: false; reason: string }> =>
-    ipcRenderer.invoke('desktop:write-recording-manifest', payload),
+    ipcRenderer.invoke(IPC_INVOKE.writeRecordingManifest, payload),
 
   saveModelFile: (payload: {
     defaultName: string
     data: ArrayBuffer
     sourcePath?: string
+    protectedSessionId?: string
     format?: 'glb' | 'gltf'
     dialogTitle?: string
   }): Promise<{ ok: true; path: string } | { ok: false; reason: string }> =>
-    ipcRenderer.invoke('desktop:save-model-file', payload),
+    ipcRenderer.invoke(IPC_INVOKE.saveModelFile, payload),
 
-  chooseCacheDir: (): Promise<string | null> => ipcRenderer.invoke('desktop:choose-cache-dir'),
+  chooseCacheDir: (): Promise<string | null> => ipcRenderer.invoke(IPC_INVOKE.chooseCacheDir),
 
-  setCacheDir: (dir: string): Promise<void> => ipcRenderer.invoke('desktop:set-cache-dir', dir),
+  setCacheDir: (dir: string): Promise<void> => ipcRenderer.invoke(IPC_INVOKE.setCacheDir, dir),
 
   showItemInFolder: (filePath: string): Promise<void> =>
-    ipcRenderer.invoke('desktop:show-item-in-folder', filePath),
+    ipcRenderer.invoke(IPC_INVOKE.showItemInFolder, filePath),
 
   openPath: (filePath: string): Promise<{ ok: true } | { ok: false; reason: string }> =>
-    ipcRenderer.invoke('desktop:open-path', filePath),
+    ipcRenderer.invoke(IPC_INVOKE.openPath, filePath),
 
   rememberRecentPath: (filePath: string): Promise<void> =>
-    ipcRenderer.invoke('desktop:remember-recent-path', filePath),
+    ipcRenderer.invoke(IPC_INVOKE.rememberRecentPath, filePath),
 
-  setLocale: (locale: string): Promise<void> => ipcRenderer.invoke('desktop:set-locale', locale),
+  setLocale: (locale: string): Promise<void> => ipcRenderer.invoke(IPC_INVOKE.setLocale, locale),
 
-  onLocaleChanged: (handler: (locale: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, locale: string) => handler(locale)
-    ipcRenderer.on('desktop:locale-changed', listener)
-    return () => ipcRenderer.removeListener('desktop:locale-changed', listener)
-  },
+  onLocaleChanged: handler => subscribeEvent<string>(IPC_EVENT.localeChanged, handler),
+  onToggleStatusBar: handler => subscribeSignal(IPC_EVENT.toggleStatusBar, handler),
+  onOpenPreferences: handler => subscribeSignal(IPC_EVENT.openPreferences, handler),
+  onConvertFormatRequest: handler => subscribeSignal(IPC_EVENT.convertFormatRequest, handler),
+  onAddWatermarkRequest: handler => subscribeSignal(IPC_EVENT.addWatermarkRequest, handler),
+  onEncryptModelRequest: handler => subscribeSignal(IPC_EVENT.encryptModelRequest, handler),
 
-  setPreviewTheme: (theme: string): Promise<void> =>
-    ipcRenderer.invoke('desktop:set-preview-theme', theme),
-
-  onPreviewThemeChanged: (handler: (theme: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, theme: string) => handler(theme)
-    ipcRenderer.on('desktop:preview-theme-changed', listener)
-    return () => ipcRenderer.removeListener('desktop:preview-theme-changed', listener)
-  },
-
-  onToggleStatusBar: (handler: () => void) => {
-    const listener = () => handler()
-    ipcRenderer.on('desktop:toggle-status-bar', listener)
-    return () => ipcRenderer.removeListener('desktop:toggle-status-bar', listener)
-  },
-
-  onOpenPreferences: (handler: () => void) => {
-    const listener = () => handler()
-    ipcRenderer.on('desktop:open-preferences', listener)
-    return () => ipcRenderer.removeListener('desktop:open-preferences', listener)
-  },
-
-  onConvertFormatRequest: (handler: () => void) => {
-    const listener = () => handler()
-    ipcRenderer.on('desktop:convert-format-request', listener)
-    return () => ipcRenderer.removeListener('desktop:convert-format-request', listener)
-  },
-
-  onAddWatermarkRequest: (handler: () => void) => {
-    const listener = () => handler()
-    ipcRenderer.on('desktop:add-watermark-request', listener)
-    return () => ipcRenderer.removeListener('desktop:add-watermark-request', listener)
-  },
-
-  onEncryptModelRequest: (handler: () => void) => {
-    const listener = () => handler()
-    ipcRenderer.on('desktop:encrypt-model-request', listener)
-    return () => ipcRenderer.removeListener('desktop:encrypt-model-request', listener)
-  },
-
-  getRecentPaths: (): Promise<string[]> => ipcRenderer.invoke('desktop:get-recent-paths'),
+  getRecentPaths: (): Promise<string[]> => ipcRenderer.invoke(IPC_INVOKE.getRecentPaths),
 
   setRecentMax: (max: number): Promise<string[]> =>
-    ipcRenderer.invoke('desktop:set-recent-max', max),
+    ipcRenderer.invoke(IPC_INVOKE.setRecentMax, max),
 
-  clearRecentPaths: (): Promise<string[]> => ipcRenderer.invoke('desktop:clear-recent-paths'),
+  clearRecentPaths: (): Promise<string[]> => ipcRenderer.invoke(IPC_INVOKE.clearRecentPaths),
 
-  onRecentPathsChanged: (handler: (paths: string[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, paths: string[]) => handler(paths)
-    ipcRenderer.on('desktop:recent-paths-changed', listener)
-    return () => ipcRenderer.removeListener('desktop:recent-paths-changed', listener)
-  },
+  onRecentPathsChanged: handler => subscribeEvent<string[]>(IPC_EVENT.recentPathsChanged, handler),
 
   setWatchedModelPaths: (paths: string[]): Promise<void> =>
-    ipcRenderer.invoke('desktop:set-watched-model-paths', paths),
+    ipcRenderer.invoke(IPC_INVOKE.setWatchedModelPaths, paths),
 
-  onModelFileChanged: (handler: (filePath: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, filePath: string) => handler(filePath)
-    ipcRenderer.on('desktop:model-file-changed', listener)
-    return () => ipcRenderer.removeListener('desktop:model-file-changed', listener)
-  },
+  onModelFileChanged: handler => subscribeEvent<string>(IPC_EVENT.modelFileChanged, handler),
 
-  getAppVersion: (): Promise<string> => ipcRenderer.invoke('desktop:get-app-version'),
+  getAppVersion: (): Promise<string> => ipcRenderer.invoke(IPC_INVOKE.getAppVersion),
 
-  getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('desktop:get-update-status'),
+  getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke(IPC_INVOKE.getUpdateStatus),
 
-  onUpdateStatus: (handler: (status: UpdateStatus) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => handler(status)
-    ipcRenderer.on('desktop:update-status', listener)
-    return () => ipcRenderer.removeListener('desktop:update-status', listener)
-  },
+  onUpdateStatus: handler => subscribeEvent<UpdateStatus>(IPC_EVENT.updateStatus, handler),
 
-  checkForUpdates: (): Promise<void> => ipcRenderer.invoke('desktop:check-for-updates'),
+  checkForUpdates: (): Promise<void> => ipcRenderer.invoke(IPC_INVOKE.checkForUpdates),
 
-  downloadUpdate: (): Promise<boolean> => ipcRenderer.invoke('desktop:download-update'),
+  downloadUpdate: (): Promise<boolean> => ipcRenderer.invoke(IPC_INVOKE.downloadUpdate),
 
-  dismissUpdate: (): Promise<void> => ipcRenderer.invoke('desktop:dismiss-update'),
+  dismissUpdate: (): Promise<void> => ipcRenderer.invoke(IPC_INVOKE.dismissUpdate),
 
-  onUpdatePrompt: (handler: (event: UpdatePromptEvent) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, data: UpdatePromptEvent) => handler(data)
-    ipcRenderer.on('desktop:update-prompt', listener)
-    return () => ipcRenderer.removeListener('desktop:update-prompt', listener)
-  },
+  onUpdatePrompt: handler => subscribeEvent<UpdatePromptEvent>(IPC_EVENT.updatePrompt, handler),
 
-  installUpdate: (): Promise<boolean> => ipcRenderer.invoke('desktop:install-update'),
+  installUpdate: (): Promise<boolean> => ipcRenderer.invoke(IPC_INVOKE.installUpdate),
 
   setAutoUpdateEnabled: (enabled: boolean): Promise<void> =>
-    ipcRenderer.invoke('desktop:set-auto-update-enabled', enabled),
+    ipcRenderer.invoke(IPC_INVOKE.setAutoUpdateEnabled, enabled),
 
   openExternalUrl: (url: string): Promise<void> =>
-    ipcRenderer.invoke('desktop:open-external-url', url),
+    ipcRenderer.invoke(IPC_INVOKE.openExternalUrl, url),
 
-  onUpdateProgress: (handler: (event: UpdateProgressEvent) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, data: UpdateProgressEvent) => handler(data)
-    ipcRenderer.on('desktop:update-progress', listener)
-    return () => ipcRenderer.removeListener('desktop:update-progress', listener)
-  },
+  onUpdateProgress: handler =>
+    subscribeEvent<UpdateProgressEvent>(IPC_EVENT.updateProgress, handler),
 
   windowMenuAction: (action: WindowMenuAction): Promise<void> =>
-    ipcRenderer.invoke('desktop:window-menu-action', action),
+    ipcRenderer.invoke(IPC_INVOKE.windowMenuAction, action),
 
-  getWindowChrome: (): Promise<WindowChromeInfo> => ipcRenderer.invoke('desktop:get-window-chrome'),
+  getWindowChrome: (): Promise<WindowChromeInfo> => ipcRenderer.invoke(IPC_INVOKE.getWindowChrome),
 
   openDefaultAppsSettings: (ext?: string): Promise<void> =>
-    ipcRenderer.invoke('desktop:open-default-apps-settings', ext),
+    ipcRenderer.invoke(IPC_INVOKE.openDefaultAppsSettings, ext),
 
   takePendingOpenPaths: (): Promise<string[]> =>
-    ipcRenderer.invoke('desktop:take-pending-open-paths'),
+    ipcRenderer.invoke(IPC_INVOKE.takePendingOpenPaths),
 
-  onModelOpened: (handler: (file: OpenModelResult) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, file: OpenModelResult) => handler(file)
-    ipcRenderer.on('desktop:model-opened', listener)
-    return () => ipcRenderer.removeListener('desktop:model-opened', listener)
-  },
+  onModelOpened: handler => subscribeEvent<OpenModelResult>(IPC_EVENT.modelOpened, handler),
 
-  onGlbOpened: (handler: (file: OpenModelResult) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, file: OpenModelResult) => handler(file)
-    ipcRenderer.on('desktop:model-opened', listener)
-    return () => ipcRenderer.removeListener('desktop:model-opened', listener)
-  },
-
-  onExportProgress: (handler: (event: ExportProgressEvent) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, data: ExportProgressEvent) => handler(data)
-    ipcRenderer.on('export-progress', listener)
-    return () => ipcRenderer.removeListener('export-progress', listener)
-  },
+  onExportProgress: handler =>
+    subscribeEvent<ExportProgressEvent>(IPC_EVENT.exportProgress, handler),
 
   getPathForFile: (file: File): string => {
     try {

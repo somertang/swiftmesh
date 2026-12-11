@@ -1,3 +1,5 @@
+import type { RenderPayload } from './smsh/renderPayload'
+
 export type ModelFormat = 'glb' | 'gltf' | 'obj' | 'fbx'
 
 export type ModelSource = {
@@ -7,6 +9,10 @@ export type ModelSource = {
   path: string | null
   /** Relative path / basename → blob URL for sidecar assets. */
   resourceUrls: Record<string, string>
+  /** Opaque main-process session ID when unlocked from a .smsh container. */
+  protectedSessionId?: string
+  /** Sanitized render-only payload (replaces raw source bytes for protected .smsh). */
+  renderPayload?: RenderPayload
 }
 
 export const MODEL_FILE_ACCEPT =
@@ -134,7 +140,15 @@ export function revokeModelSource(source: ModelSource | null | undefined) {
   if (!source) return
   const urls = new Set<string>([source.mainUrl, ...Object.values(source.resourceUrls)])
   for (const url of urls) {
-    URL.revokeObjectURL(url)
+    if (url.startsWith('blob:')) {
+      URL.revokeObjectURL(url)
+    }
+  }
+  if (source.protectedSessionId) {
+    const desktop = (
+      globalThis as { desktop?: { releaseProtectedSession?: (id: string) => Promise<void> } }
+    ).desktop
+    void desktop?.releaseProtectedSession?.(source.protectedSessionId)
   }
 }
 

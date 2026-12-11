@@ -781,6 +781,7 @@ export function ViewerScene({
         defaultName: `${model.label}-reduced`,
         data: exported.data,
         sourcePath: model.path ?? undefined,
+        protectedSessionId: model.protectedSessionId,
       })
       if (!result.ok) {
         onToast?.({
@@ -804,7 +805,7 @@ export function ViewerScene({
     } finally {
       setDecimateExporting(false)
     }
-  }, [decimate, model.label, model.path, onFileSavedToast, onToast, t])
+  }, [decimate, model.label, model.path, model.protectedSessionId, onFileSavedToast, onToast, t])
 
   const interactive = !recording
   // LMB orbit (short click still picks via ClickPicker); MMB dolly; RMB pan; wheel zoom.
@@ -924,6 +925,7 @@ export function ViewerScene({
           root={hierarchyRoot}
           paths={hierarchyPaths}
           selectedId={selectedId}
+          allowCopy={!model.protectedSessionId}
           onOpenChange={open => openInspectPanel(open ? 'hierarchy' : null)}
           onSelect={handleHierarchySelect}
           onToggleVisible={handleToggleVisible}

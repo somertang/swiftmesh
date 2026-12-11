@@ -137,6 +137,17 @@ async function collectBrowserCompanions(
 
 function openedToModelSource(opened: OpenedModel): ModelSource {
   const format = opened.format
+  if (opened.renderPayload) {
+    return {
+      format,
+      mainUrl: `smsh-session://${opened.protectedSessionId ?? opened.path}`,
+      label: stemFromName(opened.name),
+      path: opened.path,
+      resourceUrls: {},
+      protectedSessionId: opened.protectedSessionId,
+      renderPayload: opened.renderPayload,
+    }
+  }
   const mainUrl = URL.createObjectURL(new Blob([opened.data], { type: mimeForFormat(format) }))
   const resourceUrls: Record<string, string> = {}
   for (const companion of opened.companions ?? []) {

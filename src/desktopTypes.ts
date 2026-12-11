@@ -1,3 +1,5 @@
+import type { RenderPayload } from './lib/smsh/renderPayload'
+
 export type ModelFormat = 'glb' | 'gltf' | 'obj' | 'fbx'
 
 export type OpenedModelCompanion = {
@@ -23,6 +25,10 @@ export type OpenedModel = {
   companions?: OpenedModelCompanion[]
   /** Present when the model was unlocked from a .smsh container. */
   permissions?: ModelPermissions
+  /** Opaque main-process session ID bound to unlocked .smsh permissions. */
+  protectedSessionId?: string
+  /** Sanitized render-only payload (replaces raw source bytes for protected .smsh). */
+  renderPayload?: RenderPayload
 }
 
 /** Header-only peek of an encrypted model that still needs a password. */
@@ -35,9 +41,6 @@ export type LockedModel = {
 export type OpenModelResult =
   | ({ kind: 'model' } & OpenedModel)
   | LockedModel
-
-/** @deprecated Use OpenedModel */
-export type OpenedGlb = OpenedModel
 
 export type RecordingExportFormat = 'mp4' | 'webm' | 'both'
 /** Top-level capture mode: video encode vs image sequence/atlas. */
@@ -80,6 +83,8 @@ export type SaveRecordingPayload = {
   outputDir?: string
   /** Absolute path of the currently open model (for permission checks). */
   sourcePath?: string
+  /** Main-process session ID for unlocked .smsh models. */
+  protectedSessionId?: string
 }
 
 export type SaveRecordingResult =
@@ -98,6 +103,8 @@ export type StartRecordingSessionPayload = {
   images?: RecordingImagesOptions
   /** Absolute path of the currently open model (for permission checks). */
   sourcePath?: string
+  /** Main-process session ID for unlocked .smsh models. */
+  protectedSessionId?: string
 }
 
 export type StartRecordingSessionResult =
@@ -180,10 +187,6 @@ export type WindowChromeInfo = {
 export type DesktopApi = {
   openModel: () => Promise<OpenModelResult | null>
   readModelPath: (filePath: string) => Promise<OpenModelResult>
-  /** @deprecated Use openModel */
-  openGlb: () => Promise<OpenModelResult | null>
-  /** @deprecated Use readModelPath */
-  readGlbPath: (filePath: string) => Promise<OpenModelResult>
   /** Unlock a .smsh file with a password. */
   unlockModel: (payload: {
     path: string
@@ -203,6 +206,7 @@ export type DesktopApi = {
    * Used while any unlocked .smsh tab is open — not hard DRM.
    */
   setContentProtection: (enabled: boolean) => Promise<void>
+  releaseProtectedSession: (sessionId: string) => Promise<void>
   /** Copy text via Electron clipboard (works under file://). */
   writeClipboardText: (text: string) => Promise<void>
   saveRecording: (payload: SaveRecordingPayload) => Promise<SaveRecordingResult>
@@ -234,6 +238,8 @@ export type DesktopApi = {
     data: ArrayBuffer
     /** Absolute path of the currently open model (for permission checks). */
     sourcePath?: string
+    /** Main-process session ID for unlocked .smsh models. */
+    protectedSessionId?: string
     /** Output container; default glb (decimate). */
     format?: 'glb' | 'gltf'
     /** Optional Save As dialog title (defaults to reduce-mesh title). */
@@ -252,10 +258,6 @@ export type DesktopApi = {
   setLocale: (locale: string) => Promise<void>
   /** Fired when the user picks a language from the application menu. */
   onLocaleChanged: (handler: (locale: string) => void) => () => void
-  /** Sync model preview theme to the application menu (simple | professional). */
-  setPreviewTheme: (theme: string) => Promise<void>
-  /** Fired when the user picks a model theme from the application menu. */
-  onPreviewThemeChanged: (handler: (theme: string) => void) => () => void
   /** Fired when View → Toggle Status Bar (or Ctrl/Cmd+B) is chosen. */
   onToggleStatusBar: (handler: () => void) => () => void
   /** Fired when Preferences… is chosen (legacy menu / IPC). */
@@ -309,8 +311,6 @@ export type DesktopApi = {
    */
   takePendingOpenPaths: () => Promise<string[]>
   onModelOpened: (handler: (file: OpenModelResult) => void) => () => void
-  /** @deprecated Use onModelOpened */
-  onGlbOpened: (handler: (file: OpenModelResult) => void) => () => void
   onExportProgress: (handler: (event: ExportProgressEvent) => void) => () => void
   getPathForFile: (file: File) => string
 }

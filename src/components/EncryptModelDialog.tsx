@@ -95,12 +95,15 @@ export const EncryptModelDialog: FC<Props> = ({
   }, [customExpiresAt])
 
   const presetExpiryDates = useMemo(
-    () => ({
-      '1': expiryDateFromDays(1),
-      '3': expiryDateFromDays(3),
-      '7': expiryDateFromDays(7),
-      '30': expiryDateFromDays(30),
-    }),
+    () =>
+      open
+        ? {
+            '1': expiryDateFromDays(1),
+            '3': expiryDateFromDays(3),
+            '7': expiryDateFromDays(7),
+            '30': expiryDateFromDays(30),
+          }
+        : { '1': '', '3': '', '7': '', '30': '' },
     [open]
   )
 

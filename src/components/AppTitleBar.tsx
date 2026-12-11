@@ -3,7 +3,7 @@ import ListItemText from '@mui/material/ListItemText'
 import MenuItem from '@mui/material/MenuItem'
 import MenuList from '@mui/material/MenuList'
 import Paper from '@mui/material/Paper'
-import logoUrl from '../assets/logo.png'
+const logoUrl = `${import.meta.env.BASE_URL}logo-192.png`
 import { useT } from '../i18n'
 import {
   useCallback,
