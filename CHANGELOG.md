@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+### Security
+
+- **Electron window & renderer hardening:** Blocked untrusted new windows (`setWindowOpenHandler`), cross-origin navigation (`will-navigate`), and webviews (`will-attach-webview`), routing `http(s)` links to `shell.openExternal`; added a Content-Security-Policy `<meta>` header to `index.html`; enabled renderer `sandbox: true`.
+- **Main-process IPC validation & sender checks:** Added `assertTrustedMainSender` frame/origin verification across all main-process IPC handlers (`handleMainIpc`), strict path/enum/FPS/frame-count/size bounds (`electron/ipcValidation.ts`), and executable-extension blocking on `open-path`; removed unused GitHub token reading from `electron/updater.ts`.
+- **`.smsh` isolated parsing & session-bound permissions:** Unlocked `.smsh` bundles are now decrypted and parsed inside a hidden, sandboxed, offline `BrowserWindow` (`smshParserWindow.ts`, `parser.html`) that returns a sanitized `RenderPayload` (preserving node/material names while stripping raw source bytes, `userData`, and glTF `extras`/`extensions`). Export and recording permissions bind to opaque main-process `protectedSessionId` tokens (`smshSessionStore.ts`) with fail-closed checks, enforced content protection, blocked DevTools, and disabled hierarchy copy controls.
+
+### Changed
+
+- **Modularization & shared IPC contract:** Extracted `electron/ipcChannels.ts` (`IPC_INVOKE` / `IPC_EVENT`) as the single source of truth for main and preload; split `electron/recordingIpc.ts` and `electron/shellOpenPaths.ts` out of `electron/main.ts`; extracted `useAppToasts.ts` and `useAppUpdater.ts` from `src/App.tsx`; split `src/i18n/messages.ts` into `en.ts` and `zh.ts`.
+- **Bundle & asset optimization:** Lazy-loaded heavy modal dialogs (`PreferencesModal`, `UnlockModelDialog`, `EncryptModelDialog`, `ConvertFormatDialog`, `WatermarkToolDialog`, `UpdateAvailableDialog`), configured Vite `manualChunks` for Three.js / R3F / MUI / markdown / meshoptimizer, and switched UI logo references from the 1.4 MB master PNG to `public/logo-192.png` (reducing the main entry chunk from 2,368 kB to 299 kB).
+- **Toolchain & CI hardening:** Pinned Node 22 (`.nvmrc`, `engines`) and `pnpm@9.15.9` (`packageManager`), enforced `eslint . --max-warnings 0`, pinned all GitHub Actions in `ci.yml` and `release.yml` to full commit SHAs, added advisory `pnpm audit` and `.github/dependabot.yml`, and added Electron unit tests (`ipcValidation.test.ts`, `smshSessionStore.test.ts`, `smshCrypto.test.ts`, `shellOpenPaths.test.ts`).
+
+### Removed
+
+- **Legacy IPC aliases:** Removed deprecated `desktop:open-glb`, `desktop:read-glb-path`, `desktop:set-preview-theme`, `openGlb`, `readGlbPath`, `onGlbOpened`, `OpenedGlb`, `setPreviewTheme`, and `onPreviewThemeChanged`.
+
 ## [0.5.1] - 2026-12-10
 
 ### Changed
